@@ -5,8 +5,8 @@ const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
 let cur = null, view = 'after', ready = false, dl = null, queueRunning = false;
 const DEF_ADJ = () => ({ head: null, shift: 0, bright: 0, auto: true }); // head null = automatic (guide 70–80%)
 const settings = { preset: 'icao', minKB: E.PRESETS.icao.minKB, maxKB: E.PRESETS.icao.maxKB };
-try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v2') || '{}')); } catch {}
-const save = () => { try { localStorage.setItem('vpm-settings-v2', JSON.stringify(settings)); } catch {} };
+try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v3') || '{}')); } catch {}
+const save = () => { try { localStorage.setItem('vpm-settings-v3', JSON.stringify(settings)); } catch {} };
 
 // ---------- presets ----------
 $('preset').innerHTML = Object.entries(E.PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('');
@@ -177,7 +177,8 @@ function syncControls() {
   const a = cur?.adj || DEF_ADJ();
   const hr = a.head != null ? a.head : cur?.R ? Math.round(cur.R.meta.headRatio * 100) : 74;
   const P = E.PRESETS[settings.preset];
-  $('head').value = hr; $('headO').textContent = `${hr}%${P.mmH ? ' · ' + (hr / 100 * P.mmH).toFixed(1) + ' mm' : ''}${a.head == null ? ' · auto' : ''}${hr < 70 || hr > 80 ? ' · outside 70–80%' : ''}`;
+  $('head').value = hr; $('headO').textContent = `${hr}%${P.mmH ? ' · ' + (hr / 100 * P.mmH).toFixed(1) + ' mm' : ''}${a.head == null ? ' · auto' : ''}${hr < P.hmin * 100 || hr > P.hmax * 100 ? ` · outside ${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}%` : ''}`;
+  $('headHint').textContent = `Allowed for this format: ${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}% of the photo. Set automatically; drag to fine-tune.`;
   $('shift').value = a.shift; $('shiftO').textContent = a.shift > 0 ? '+' + a.shift : a.shift;
   $('bright').value = a.bright; $('brightO').textContent = a.bright > 0 ? '+' + a.bright : a.bright;
   $('auto').checked = a.auto;

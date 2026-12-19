@@ -32,7 +32,7 @@ button{cursor:pointer}
 </style>
 <header class="top"><div class="wrap">
   <div><h1>Dubai visa photo maker</h1>
-  <p>Drop a clear front photo. You get a white-background, ICAO-sized JPEG (51 × 51 mm, head 70–80%), with a check of the things that get photos rejected.</p></div>
+  <p>Drop a clear front photo. You get a white-background, ICAO-sized JPEG (51 × 51 mm by default), with a check of the things that get photos rejected.</p></div>
   <span class="priv">Runs in your browser · photos are never uploaded</span>
 </div></header>
 
@@ -146,8 +146,8 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
     </div>
     <div class="box ctl">
       <h3>Adjust</h3>
-      <label>Head height (top of hair to chin) <output id="headO">74%</output><input type="range" id="head" min="64" max="84" value="74"></label>
-      <p class="hint">The guide asks for 70–80% of the photo. The tool sets this automatically.</p>
+      <label>Head height (top of hair to chin) <output id="headO">60%</output><input type="range" id="head" min="45" max="82" value="60"></label>
+      <p class="hint" id="headHint">Set automatically; drag to fine-tune.</p>
       <label>Move head up / down <output id="shiftO">0</output><input type="range" id="shift" min="-8" max="8" value="0"></label>
       <label>Brightness <output id="brightO">0</output><input type="range" id="bright" min="-20" max="20" value="0"></label>
       <label class="row" style="display:flex">Auto colour &amp; exposure <input type="checkbox" id="auto" checked style="width:22px;height:22px"></label>
@@ -182,7 +182,7 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
     <ul>
       <li>Replaces the background with plain white, hair edges included</li>
       <li>Levels a tilted head by rotating the whole photo</li>
-      <li>Sizes the head to 70–80% of the photo (35–40 mm on a 51 mm photo) and centres it, per the Leverage Visas guide</li>
+      <li>Sizes the head to the format's standard (about 60% of a 51 × 51 mm photo, shoulders showing) and centres it</li>
       <li>Corrects yellow / red colour casts and brightness for the whole photo, without retouching</li>
       <li>Warns when clothing is white or too light to stand out from the background</li>
       <li>Saves a JPEG at the portal's pixel size, within your KB limits</li>
