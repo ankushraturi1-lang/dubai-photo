@@ -6,6 +6,7 @@ const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
 
 // head = top of hair to chin as a share of photo height; hmin/hmax = allowed range for that format
 export const PRESETS = {
+  accepted: { label: 'Dubai accepted format – 1165 × 1350 px (matches your accepted photos)', w: 1165, h: 1350, minKB: 500, maxKB: 990, head: 0.60, hmin: 0.55, hmax: 0.70, top: 0.06, mmH: 0 },
   passport: { label: 'Passport 35 × 45 mm – 1050 × 1350 px (matches your accepted photo)', w: 1050, h: 1350, minKB: 200, maxKB: 990, head: 0.59, hmin: 0.55, hmax: 0.68, top: 0.113, mmH: 45 },
   icao: { label: 'ICAO 51 × 51 mm (2 × 2 in) – 1200 × 1200 px', w: 1200, h: 1200, minKB: 200, maxKB: 990, head: 0.60, hmin: 0.50, hmax: 0.69, top: 0.10, mmH: 51 },
   dubai: { label: 'Dubai / UAE portal – 1016 × 1300 px', w: 1016, h: 1300, minKB: 200, maxKB: 990, head: 0.56, hmin: 0.50, hmax: 0.72, top: 0.06, mmH: 55 },
@@ -214,13 +215,42 @@ function laplacianVar(px, W, box) {
   return n ? s2 / n - (s / n) ** 2 : 0;
 }
 
+
+// crop thin plain frame lines (white / black borders from screenshots or scans) so they are not mistaken for the photo
+function trimBorders(c) {
+  const W = c.width, H = c.height, d = ctx2(c).getImageData(0, 0, W, H).data;
+  const line = (horiz, idx) => {
+    let s = [0, 0, 0], s2 = 0, n = 0;
+    const len = horiz ? W : H;
+    for (let t = 0; t < len; t += 2) {
+      const i = (horiz ? idx * W + t : t * W + idx) * 4;
+      s[0] += d[i]; s[1] += d[i + 1]; s[2] += d[i + 2]; s2 += d[i] * d[i] + d[i + 1] * d[i + 1] + d[i + 2] * d[i + 2]; n++;
+    }
+    const m = s.map(v => v / n); const v = s2 / n / 3 - (m[0] ** 2 + m[1] ** 2 + m[2] ** 2) / 3;
+    return { m, sd: Math.sqrt(Math.max(0, v)) };
+  };
+  const maxT = Math.max(2, Math.round(Math.min(W, H) * 0.03));
+  const cut = (horiz, from, step) => {
+    // count plain lines from the edge; trim them only if real content follows right after
+    let n = 0;
+    while (n < maxT && line(horiz, from + step * n).sd < 6) n++;
+    if (n === 0 || n >= maxT) return 0;
+    return line(horiz, from + step * n).sd > 12 ? n + 1 : 0; // +1 also drops the soft anti-aliased edge line
+  };
+  const t = cut(true, 0, 1), b = cut(true, H - 1, -1), l = cut(false, 0, 1), r = cut(false, W - 1, -1);
+  if (!(t || b || l || r)) return c;
+  const o = mk(W - l - r, H - t - b); ctx2(o).drawImage(c, l, t, o.width, o.height, 0, 0, o.width, o.height);
+  return o;
+}
+
 // ---------- analysis (expensive, once per photo) ----------
 export async function analyze(source) {
   if (!human) await init();
   const bmp = source instanceof ImageBitmap ? source : await createImageBitmap(source, { imageOrientation: 'from-image' });
   const k0 = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
-  const c0 = mk(bmp.width * k0, bmp.height * k0);
+  let c0 = mk(bmp.width * k0, bmp.height * k0);
   ctx2(c0).drawImage(bmp, 0, 0, c0.width, c0.height);
+  c0 = trimBorders(c0);
 
   let faces = await detectFaces(c0);
   // some laptop graphics chips return garbage to Chrome: if nothing is found, retry on the other engines
@@ -311,6 +341,19 @@ export async function analyze(source) {
     }
   }
 
+  // the matting model is unsure at the photo's borders: where the person runs off an edge, keep the matte solid to the edge
+  {
+    const k = Math.max(3, Math.round(Math.min(W, H) * 0.02));
+    for (let y = 0; y < H; y++) {
+      const a0 = alpha[y * W + k], a1 = alpha[y * W + W - 1 - k];
+      for (let x = 0; x < k; x++) { const i = y * W + x; if (alpha[i] < a0) alpha[i] = a0; const j = y * W + W - 1 - x; if (alpha[j] < a1) alpha[j] = a1; }
+    }
+    for (let x = 0; x < W; x++) {
+      const t0 = alpha[k * W + x], b0 = alpha[(H - 1 - k) * W + x];
+      for (let y = 0; y < k; y++) { const i = y * W + x; if (alpha[i] < t0) alpha[i] = t0; const j = (H - 1 - y) * W + x; if (alpha[j] < b0) alpha[j] = b0; }
+    }
+  }
+
   // crown = top of hair / head covering, from the matte
   const tops = [];
   for (let x = Math.round(cx - faceW * 0.3); x <= cx + faceW * 0.3; x += 2) {
@@ -322,6 +365,8 @@ export async function analyze(source) {
   let crownFromMatte = true;
   if (!tops.length || crown > forehead[1] - faceH * 0.05 || crown < forehead[1] - faceH * 1.3) { crown = forehead[1] - faceH * 0.28; crownFromMatte = false; }
   const crownCut = crown <= 2; // head touches top edge of photo
+  // hair cut by the top edge: estimate where the top of the hair really is (typically 0.4 face-heights above the forehead)
+  if (crownCut) crown = Math.min(crown, forehead[1] - faceH * 0.40);
 
   // skin model from cheeks + forehead
   const skin = [];
@@ -418,34 +463,88 @@ export function render(A, opt) {
   // if the original stops close below the chin, enlarge the head (up to the ICAO 74%) instead of inventing body
   const bodyPx = H - geo.chin;
   const needHead = (1 - P.top) / (1 + bodyPx / headPx);
-  const auto = clamp(Math.max(P.head, needHead), P.hmin, P.hmax);
+  let auto = clamp(Math.max(P.head, Math.min(needHead, P.head + 0.05)), P.hmin, P.hmax); // tight crops are filled in rather than zoomed
+  // hair cut at the top: the photo's top edge becomes the frame's top edge, so size the head to let the real photo fill the height
+  if (geo.crownCut) auto = clamp(Math.max(auto, (geo.chin - geo.crown) / H), P.hmin, P.hmax);
   const headRatio = opt.headPct != null ? clamp(opt.headPct, 0.4, 0.86) : auto;
   const s = (headRatio * outH) / headPx;
   // keep the gap above the head the same share of what is left, so a bigger head does not push the chin off
   const topFrac = clamp(P.top * (1 - headRatio) / (1 - P.head) + (opt.shiftY || 0), 0.015, 1 - headRatio - 0.02);
   const crownOut = topFrac * outH;
   const tx = outW / 2 - geo.cx * s;
-  const ty = crownOut - geo.crown * s;
+  let ty = crownOut - geo.crown * s;
+  if (geo.crownCut && ty > 0) ty = 0; // hair cut at the top of the original: let it run off the top edge, no flat white line
+
+  // parts of the frame the original photo does not cover (tight crops): rebuild clothing by mirroring the
+  // client's own clothing outward, and complete cut-off hair with a dome of their own hair. The face is never touched.
+  const padL = Math.min(W * 0.6, Math.max(0, Math.ceil(tx / s) + 2));
+  const padR = Math.min(W * 0.6, Math.max(0, Math.ceil((outW - (tx + W * s)) / s) + 2));
+  const padB = Math.min(H * 0.6, Math.max(0, Math.ceil((outH - (ty + H * s)) / s) + 2));
+  const hairGap = 0; // cut-off hair is not invented; the photo's top edge is aligned with the frame instead
+  const padT = Math.min(H * 0.3, hairGap);
+  let src = subj, ox = 0, oy = 0, extended = false, hairFilled = false;
+  if (padL > 2 || padR > 2 || padB > 2 || padT > 2) {
+    const E = mk(W + padL + padR, H + padT + padB); const ec = E.getContext('2d');
+    ec.imageSmoothingQuality = 'high';
+    ec.drawImage(subj, padL, padT);
+    const yShoulder = Math.max(0, Math.round(geo.chin - geo.faceH * 0.05)); // sides: only from the shoulders down
+    const blurPx = Math.max(2, Math.round(geo.faceW / 40));
+    const mirrorX = (w, fromLeft) => {
+      if (w < 2) return;
+      const ex = fromLeft ? 1 : W - 2;
+      let yEdge = -1; // where the clothing reaches this edge of the original
+      for (let y = yShoulder; y < H; y++) if (alpha[y * W + ex] > 128) { yEdge = y; break; }
+      if (yEdge < 0) return;
+      const hh = H - yShoulder;
+      const t = mk(w, hh); const tc = t.getContext('2d');
+      tc.translate(w, 0); tc.scale(-1, 1);
+      tc.drawImage(subj, fromLeft ? 0 : W - w, yShoulder, w, hh, 0, 0, w, hh);
+      tc.setTransform(1, 0, 0, 1, 0, 0);
+      // shoulder line keeps sloping down and outward
+      const slope = 0.5, y0 = yEdge - yShoulder, inner = fromLeft ? w : 0, outer = fromLeft ? 0 : w;
+      tc.globalCompositeOperation = 'destination-in'; tc.fillStyle = '#000';
+      tc.beginPath(); tc.moveTo(inner, y0); tc.lineTo(outer, y0 + w * slope); tc.lineTo(outer, hh + 10); tc.lineTo(inner, hh + 10); tc.closePath(); tc.fill();
+      ec.drawImage(t, fromLeft ? 0 : padL + W, padT + yShoulder);
+    };
+    mirrorX(Math.round(padL), true); mirrorX(Math.round(padR), false);
+    if (padB > 2) {
+      const w = E.width, h = Math.round(padB), y0 = padT + H - h;
+      const t = mk(w, h); const tc = t.getContext('2d');
+      tc.translate(0, h); tc.scale(1, -1); tc.drawImage(E, 0, y0, w, h, 0, 0, w, h);
+      ec.drawImage(t, 0, padT + H);
+    }
+    if (padT > 2) {
+      // hair span along the top edge
+      let x0 = W, x1 = 0;
+      for (let x = Math.max(0, Math.round(geo.cx - geo.faceW)); x < Math.min(W, geo.cx + geo.faceW); x++) if (alpha[2 * W + x] > 128) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+      if (x1 > x0) {
+        // dome in the colour of the hair at the cut edge, softly edged, overlapping the real hair so there is no seam
+        const h = Math.round(padT), ov = Math.max(4, Math.round(geo.faceH * 0.03)), H2 = h + ov;
+        let cr = 0, cg = 0, cb = 0, cn = 0;
+        for (let y = 0; y < Math.min(H, 8); y++) for (let x = x0; x <= x1; x++) { const i = y * W + x; if (alpha[i] > 200) { const j = i * 4; cr += px[j]; cg += px[j + 1]; cb += px[j + 2]; cn++; } }
+        const hc = cn ? [cr / cn, cg / cn, cb / cn] : color.hair;
+        const lt = (lut[0] && cn) ? [lut[0][Math.round(hc[0])], lut[1][Math.round(hc[1])], lut[2][Math.round(hc[2])]] : hc;
+        const m = mk(W, H2 + 24); const mc = m.getContext('2d');
+        mc.filter = `blur(${Math.max(1, Math.round(geo.faceW / 120))}px)`;
+        mc.fillStyle = `rgb(${lt.map(v => Math.round(v)).join(',')})`;
+        mc.beginPath(); mc.ellipse((x0 + x1) / 2, H2 + 24, (x1 - x0) / 2, H2 + 24, 0, Math.PI, 2 * Math.PI); mc.fill();
+        mc.filter = 'none'; mc.globalCompositeOperation = 'source-atop'; mc.globalAlpha = 0.35;
+        mc.drawImage(subj, 0, 0, W, Math.min(H, 12), 0, 0, W, H2 + 24); // a little of the real hair texture
+        ec.drawImage(m, 0, 0, W, H2, padL, 0, W, H2);
+        hairFilled = true;
+      }
+    }
+    src = E; ox = padL; oy = padT;
+    extended = (padL + padR) * s / outW > 0.03 || padB * s / outH > 0.02;
+  }
 
   const out = opt.target && opt.target.width === outW && opt.target.height === outH ? opt.target : mk(outW, outH);
   const oc = out.getContext('2d');
   oc.fillStyle = '#fff'; oc.fillRect(0, 0, outW, outH);
   oc.imageSmoothingQuality = 'high';
-  oc.drawImage(subj, tx, ty, W * s, H * s);
-
-  // body cut off by bottom of the original photo: extend the last rows of clothing downward
-  const srcBottomOut = ty + H * s;
-  let extended = false;
-  if (srcBottomOut < outH - 1) {
-    // fill the strip below the photo with a soft-blurred copy of the last rows (clothing), never streaks
-    const band = Math.max(4, Math.round(H * 0.03));
-    const strip = mk(W, band); const stc = strip.getContext('2d');
-    stc.filter = `blur(${Math.max(2, Math.round(W / 60))}px)`; stc.drawImage(subj, 0, H - band, W, band, 0, 0, W, band);
-    oc.drawImage(strip, 0, band * 0.5, W, band * 0.5, tx, srcBottomOut - 2, W * s, outH - srcBottomOut + 2);
-    extended = (outH - srcBottomOut) / outH > 0.015;
-  }
+  oc.drawImage(src, tx - ox * s, ty - oy * s, src.width * s, src.height * s);
   const headTopOut = ty + geo.crown * s;
-  return { canvas: out, meta: { headRatio, autoHead: auto, scale: s, extended, headTopOut, chinOut: ty + geo.chin * s, upscaled: s > 1.6, gamma, gain } };
+  return { canvas: out, meta: { headRatio, autoHead: auto, scale: s, extended, hairFilled, headTopOut, chinOut: ty + geo.chin * s, upscaled: s > 1.6, gamma, gain } };
 }
 
 // ---------- checks ----------
@@ -479,9 +578,9 @@ export function checks(A, R, opt) {
   if (p.srcFaceH < 220) add('warn', 'Low resolution photo', `The face is only ${Math.round(p.srcFaceH)} px tall in the original. Output will be upscaled and may look soft.`);
   const ratio = Math.max(c.cheekL, c.cheekR) / Math.max(1, Math.min(c.cheekL, c.cheekR));
   if (ratio > 1.35) add('warn', 'Uneven light on the face', 'One side of the face is darker. Shadows on the face are a common rejection reason; retake facing a window or light.');
-  if (g.crownCut) add('fail', 'Top of head is cut off', 'The original photo crops the head. Retake with space above the head.');
+  if (g.crownCut) add('warn', 'Top of hair was cut off in the original', 'The hair runs off the top edge of the photo. Usually accepted, but if the portal rejects it, retake with space above the head.');
   if (!g.crownFromMatte) add('warn', 'Top of head estimated', 'Hair line could not be traced; check the head size visually.');
-  if (R.meta.extended) add('warn', 'Shoulders were cut off in the original', 'Clothing was extended to fill the frame. Prefer a photo that shows the shoulders.');
+  if (R.meta.extended) add('warn', 'Shoulders were cropped in the original', 'The clothing was extended from the client’s own clothes to fill the frame. Check it looks natural.');
   if (c.clothL != null && c.clothL > 215) add('warn', 'White or very light clothing', 'Light clothes blend into the white background, a common rejection reason. Ask the client to wear a darker or coloured top.');
   if (c.bgMed) {
     const [r, gg, b] = c.bgMed; const sat = (Math.max(r, gg, b) - Math.min(r, gg, b)) / Math.max(1, Math.max(r, gg, b));

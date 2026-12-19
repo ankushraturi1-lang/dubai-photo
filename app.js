@@ -1,16 +1,16 @@
-import * as E from './engine.js?v=2026-12-19.7';
+import * as E from './engine.js?v=2026-12-19.8';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
 let cur = null, view = 'after', ready = false, dl = null, queueRunning = false;
 const DEF_ADJ = () => ({ head: null, shift: 0, bright: 0, auto: true }); // head null = automatic (guide 70–80%)
-const settings = { preset: 'passport', minKB: E.PRESETS.passport.minKB, maxKB: E.PRESETS.passport.maxKB };
-try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v4') || '{}')); } catch {}
-const save = () => { try { localStorage.setItem('vpm-settings-v4', JSON.stringify(settings)); } catch {} };
+const settings = { preset: 'accepted', minKB: E.PRESETS.accepted.minKB, maxKB: E.PRESETS.accepted.maxKB };
+try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v5') || '{}')); } catch {}
+const save = () => { try { localStorage.setItem('vpm-settings-v5', JSON.stringify(settings)); } catch {} };
 
 // ---------- presets ----------
 $('preset').innerHTML = Object.entries(E.PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('');
-if (!E.PRESETS[settings.preset]) { settings.preset = 'passport'; settings.minKB = E.PRESETS.passport.minKB; settings.maxKB = E.PRESETS.passport.maxKB; }
+if (!E.PRESETS[settings.preset]) { settings.preset = 'accepted'; settings.minKB = E.PRESETS.accepted.minKB; settings.maxKB = E.PRESETS.accepted.maxKB; }
 $('preset').value = settings.preset; $('minKB').value = settings.minKB; $('maxKB').value = settings.maxKB;
 $('preset').onchange = () => {
   settings.preset = $('preset').value; const p = E.PRESETS[settings.preset];
