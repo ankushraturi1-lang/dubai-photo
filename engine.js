@@ -6,11 +6,12 @@ const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
 
 // head = top of hair to chin as a share of photo height; hmin/hmax = allowed range for that format
 export const PRESETS = {
+  passport: { label: 'Passport 35 × 45 mm – 1050 × 1350 px (matches your accepted photo)', w: 1050, h: 1350, minKB: 200, maxKB: 990, head: 0.59, hmin: 0.55, hmax: 0.68, top: 0.113, mmH: 45 },
   icao: { label: 'ICAO 51 × 51 mm (2 × 2 in) – 1200 × 1200 px', w: 1200, h: 1200, minKB: 200, maxKB: 990, head: 0.60, hmin: 0.50, hmax: 0.69, top: 0.10, mmH: 51 },
   dubai: { label: 'Dubai / UAE portal – 1016 × 1300 px', w: 1016, h: 1300, minKB: 200, maxKB: 990, head: 0.56, hmin: 0.50, hmax: 0.72, top: 0.06, mmH: 55 },
   gdrfa: { label: 'GDRFA upload – 1016 × 1300 px, 200–600 KB', w: 1016, h: 1300, minKB: 200, maxKB: 600, head: 0.56, hmin: 0.50, hmax: 0.72, top: 0.06, mmH: 55 },
   icao600: { label: 'ICAO 51 × 51 mm, small file – 600 × 600 px', w: 600, h: 600, minKB: 50, maxKB: 990, head: 0.60, hmin: 0.50, hmax: 0.69, top: 0.10, mmH: 51 },
-  p3545: { label: '35 × 45 mm – 413 × 531 px', w: 413, h: 531, minKB: 30, maxKB: 990, head: 0.74, hmin: 0.70, hmax: 0.80, top: 0.08, mmH: 45 },
+  p3545: { label: 'Passport 35 × 45 mm, small file – 413 × 531 px', w: 413, h: 531, minKB: 30, maxKB: 990, head: 0.59, hmin: 0.55, hmax: 0.68, top: 0.113, mmH: 45 },
 };
 
 
