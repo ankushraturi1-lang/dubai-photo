@@ -1,4 +1,4 @@
-import * as E from './engine.js?v=2026-12-19.10';
+import * as E from './engine.js?v=2026-12-19.11';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
@@ -68,7 +68,8 @@ async function pump() {
       const it = items.find(i => !i.A && !i.error); if (!it) break;
       if (it === cur) $('busy').classList.add('on');
       try {
-        const A = await E.analyze(it.file);
+        const A = await E.analyze(it.file, { onStage: (t, p) => { if (it === cur) $('busy').textContent = t ? `${t} ${Math.round(p * 100)}%` : 'Processing…'; } });
+        $('busy').textContent = 'Processing…';
         if (!A.ok) { it.error = A.error; it.status = 'fail'; }
         else { it.A = A; await renderItem(it); }
       } catch (e) { it.error = 'Could not process this photo: ' + (e.message || e); it.status = 'fail'; console.error(e); }
@@ -157,6 +158,9 @@ function show() {
   $('engineTag').textContent = ' · engine: ' + ({ webgl: 'graphics card', wasm: 'fast CPU', cpu: 'basic CPU' }[E.backendInUse] || E.backendInUse);
   $('meta').textContent = cur.dirty ? `${P.w} × ${P.h} px · updating…` : cur.enc ? `${P.w} × ${P.h} px · ${Math.round(cur.enc.kb)} KB · JPEG` : cur.error ? '' : 'Processing…';
   drawChecks(cur); syncControls(); updateButtons();
+  const need = cur && (cur.error || (cur.R && (cur.R.meta.extended || cur.A?.geo.crownCut)) || cur.status === 'fail');
+  $('redrawBox').classList.toggle('rec', !!need);
+  $('redrawWhy').textContent = need ? 'Recommended for this photo: it is cropped too tight or has a problem the tool cannot fix without redrawing.' : 'Only needed for poor photos the tool cannot fix (very tight crops, glasses, hair over the face).';
 }
 
 function drawChecks(it) {
@@ -226,3 +230,19 @@ drawList(); show();
     }
   } catch {}
 })();
+
+// ---------- free AI redraw hand-off (ChatGPT / Gemini) ----------
+const REDRAW_PROMPT = `Make this photo a passport photo as per ICAO guidelines for passport photographs (35 × 45 mm):
+- Straight face, mouth closed, eyes looking at the camera, head centred
+- Plain white background, even lighting, no shadows
+- Clear, sharp photo with natural colours only
+- No smile, no teeth visible
+- Wide shoulders visible
+- Remove spectacles / glasses
+- Remove forelock, hair properly tied
+Keep the person's face, features and skin tone exactly the same. Do not change their identity.`;
+document.querySelectorAll('[data-redraw]').forEach(link => link.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(REDRAW_PROMPT); $('redrawMsg').textContent = 'Prompt copied. In the new tab: attach the client photo, paste the prompt (Ctrl+V), send, then download the result and drop it here.'; }
+  catch { $('redrawMsg').textContent = 'Copy the prompt below, attach the client photo in the new tab, paste the prompt and send.'; $('redrawPrompt').hidden = false; }
+}));
+$('redrawPrompt').textContent = REDRAW_PROMPT;

@@ -1,6 +1,7 @@
 // Visa photo engine: runs fully in the browser. No photo leaves the device.
 // Face landmarks + matting come from Human (github.com/vladmandic/human), MIT licence.
 import { Human } from './human.esm.js';
+import { upscale4x } from './sr.js?v=2026-12-19.11';
 
 const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
 
@@ -51,9 +52,9 @@ const triedBackends = new Set();
 export async function init(onProgress = () => {}) {
   if (human) return human;
   // weights ship as .js files (works from a plain file and from any host); serve them to tfjs through fetch
-  const files = [...MODEL_FILES, 'wasm'];
+  const files = [...MODEL_FILES, 'wasm', 'sr'];
   let done = 0;
-  const have = m => window.__W && window.__W[m === 'wasm' ? 'tfjs-backend-wasm-simd.wasm' : m + '.bin'];
+  const have = m => window.__W && window.__W[m === 'wasm' ? 'tfjs-backend-wasm-simd.wasm' : m + '.bin'] && (m !== 'sr' || window.__SR_MANIFEST);
   await Promise.all(files.map(m => (have(m) ? Promise.resolve() : loadScript(`models/${m}.bin.js`)).then(() => onProgress(0.8 * ++done / files.length))));
   const realFetch = window.fetch.bind(window);
   window.fetch = (url, opts) => {
@@ -244,7 +245,8 @@ function trimBorders(c) {
 }
 
 // ---------- analysis (expensive, once per photo) ----------
-export async function analyze(source) {
+export async function analyze(source, opts = {}) {
+  const onStage = opts.onStage || (() => {});
   if (!human) await init();
   const bmp = source instanceof ImageBitmap ? source : await createImageBitmap(source, { imageOrientation: 'from-image' });
   const k0 = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
@@ -274,6 +276,31 @@ export async function analyze(source) {
   if (!faces.length) return { ok: false, error: 'No face found. Use a clear, front-facing photo of one person.' };
   const faceCount = faces.length;
   let f = faces[0];
+  // AI sharpening: if the photo is too small or soft for the output size, upscale it 4x with the free
+  // in-browser AI model (Real-ESRGAN), sized so the head ends up just above the size the output needs
+  let srUsed = false, k0eff = k0, preSR = null;
+  if (opts.sr !== false && backendInUse !== 'cpu') {
+    const fh = dist(f.mesh[10], f.mesh[152]), headPx = fh * 1.4, needPx = 0.6 * 1350;
+    if (headPx < needPx * 0.72) {
+      try {
+        const fIn = Math.min(1, (needPx * 1.0 / 4) / headPx);
+        // only the head-and-shoulders area that can end up in the photo (generous above the head for turbans)
+        const fcx = (f.mesh[234][0] + f.mesh[454][0]) / 2, ftop = f.mesh[10][1] - fh * 0.4;
+        const rx0 = Math.max(0, Math.floor(fcx - headPx * 1.3)), rx1 = Math.min(c0.width, Math.ceil(fcx + headPx * 1.3));
+        const ry0 = Math.max(0, Math.floor(ftop - headPx * 0.45)), ry1 = Math.min(c0.height, Math.ceil(f.mesh[152][1] + headPx * 1.1));
+        const inp = mk((rx1 - rx0) * fIn, (ry1 - ry0) * fIn); const ix = ctx2(inp); ix.imageSmoothingQuality = 'high';
+        ix.drawImage(c0, rx0, ry0, rx1 - rx0, ry1 - ry0, 0, 0, inp.width, inp.height);
+        onStage('AI sharpening…', 0);
+        preSR = { full: c0, rx0, ry0, rw: rx1 - rx0, rh: ry1 - ry0 };
+        const up = await upscale4x(human.tf, inp, p => onStage('AI sharpening…', p));
+        const sc = up.width / (rx1 - rx0);
+        c0 = up; k0eff = k0 * sc; srUsed = true;
+        f = { ...f, mesh: f.mesh.map(p => [(p[0] - rx0) * sc, (p[1] - ry0) * sc, p[2]]), box: [(f.box[0] - rx0) * sc, (f.box[1] - ry0) * sc, f.box[2] * sc, f.box[3] * sc] };
+        faces = faces.map((x, i) => (i ? x : f));
+      } catch (e) { console.warn('AI sharpening skipped', e); }
+      onStage('', 1);
+    }
+  }
   const eyeL = mid(f.mesh[33], f.mesh[133]), eyeR = mid(f.mesh[362], f.mesh[263]);
   const roll = Math.atan2(eyeR[1] - eyeL[1], eyeR[0] - eyeL[0]);
 
@@ -293,7 +320,33 @@ export async function analyze(source) {
   }
   const W = c1.width, H = c1.height;
   const px = ctx2(c1).getImageData(0, 0, W, H).data;
-  const alpha = await segment(c1, [(f.mesh[234][0] + f.mesh[454][0]) / 2, f.mesh[1][1], dist(f.mesh[234], f.mesh[454])]);
+  let segCanvas = c1, segK = 1;
+  if (preSR) {
+    // the AI-sharpened crop confuses the background model; cut the person out of the full original photo,
+    // rotated the same way, then crop that matte to the sharpened area
+    segK = preSR.rw / c1.width;
+    const F = preSR.full, r2 = mk(F.width, F.height), rx = ctx2(r2);
+    rx.imageSmoothingQuality = 'high';
+    rx.drawImage(F, 0, 0);
+    if (Math.abs(roll) > 0.004) {
+      const piv = mid(eyeL, eyeR); const pv = [piv[0] * segK + preSR.rx0, piv[1] * segK + preSR.ry0];
+      rx.translate(pv[0], pv[1]); rx.rotate(-roll); rx.translate(-pv[0], -pv[1]); rx.drawImage(F, 0, 0);
+    }
+    segCanvas = r2;
+  }
+  const faceSeg = preSR
+    ? [(f.mesh[234][0] + f.mesh[454][0]) / 2 * segK + preSR.rx0, f.mesh[1][1] * segK + preSR.ry0, dist(f.mesh[234], f.mesh[454]) * segK]
+    : [(f.mesh[234][0] + f.mesh[454][0]) / 2, f.mesh[1][1], dist(f.mesh[234], f.mesh[454])];
+  let alpha = await segment(segCanvas, faceSeg);
+  if (segCanvas !== c1) {
+    const sw = segCanvas.width, sh = segCanvas.height, a1 = mk(sw, sh), ax = ctx2(a1), id = ax.createImageData(sw, sh);
+    for (let i = 0; i < sw * sh; i++) { id.data[i * 4 + 3] = alpha[i]; }
+    ax.putImageData(id, 0, 0);
+    const a2 = mk(c1.width, c1.height), bx = ctx2(a2); bx.imageSmoothingQuality = 'high';
+    bx.drawImage(a1, preSR.rx0, preSR.ry0, preSR.rw, preSR.rh, 0, 0, c1.width, c1.height);
+    const d2 = bx.getImageData(0, 0, c1.width, c1.height).data;
+    alpha = new Uint8ClampedArray(c1.width * c1.height); for (let i = 0; i < alpha.length; i++) alpha[i] = d2[i * 4 + 3];
+  }
 
   const m = f.mesh;
   const chin = m[152], forehead = m[10];
@@ -411,7 +464,7 @@ export async function analyze(source) {
     ok: true, px, alpha, W, H, mesh: m, faceCount,
     geo: { crown, chin: chin[1], forehead: forehead[1], cx, faceW, faceH, eyeY: (m[33][1] + m[263][1]) / 2, crownFromMatte, crownCut, bottomRoom },
     color: { avg, clothL, mcb, mcr, scb, scr, skinL, cheekL, cheekR, hair, bgMed },
-    pose: { roll: roll * 180 / Math.PI, yaw, pitch, turn, eyeOpen, mouthGap, emo, sharp, srcFaceH: faceH / k0 },
+    pose: { roll: roll * 180 / Math.PI, yaw, pitch, turn, eyeOpen, mouthGap, emo, sharp, srcFaceH: faceH / k0eff, srUsed },
   };
 }
 
@@ -513,8 +566,9 @@ function enhance(A, strength) {
     for (let i = 0; i < N; i++) smooth[c][i] = mA[i] * I[i] + mB[i];
   }
   // 4) light sharpening for eyes, brows, hair and clothing (3x3 unsharp mask)
-  const amt = 0.35 + 0.45 * k;
-  const skinAmt = 0.55 + 0.35 * k;
+  const amt = (0.35 + 0.45 * k) * (A.pose && A.pose.srUsed ? 0.3 : 1);
+  const ai = A.pose && A.pose.srUsed;
+  const skinAmt = (0.55 + 0.35 * k) * (ai ? 0.3 : 1);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = y * W + x, j = i * 4;
     const sw = skinW[i] * skinAmt;
@@ -749,8 +803,9 @@ export function checks(A, R, opt) {
   if (p.mouthGap > 0.035) add('fail', 'Mouth open', 'Retake with mouth closed.');
   else if ((p.emo.happy || 0) > 0.55) add('warn', 'Smile detected', 'Dubai/ICAO wants a neutral expression. Retake if the smile shows teeth or is wide.');
   else add('pass', 'Neutral expression', '');
-  if (p.sharp < 40) add('warn', 'Photo looks soft / blurry', 'Use the original camera file, not a WhatsApp-forwarded copy.');
-  if (p.srcFaceH < 220) add('warn', 'Low resolution photo', `The face is only ${Math.round(p.srcFaceH)} px tall in the original. Output will be upscaled and may look soft.`);
+  if (p.sharp < 40 && !p.srUsed) add('warn', 'Photo looks soft / blurry', 'Use the original camera file, not a WhatsApp-forwarded copy.');
+  if (p.srUsed) add('pass', 'AI sharpening applied', 'The photo was small or soft, so it was upscaled with the built-in AI model for a crisp result.');
+  if (!p.srUsed && p.srcFaceH < 220) add('warn', 'Low resolution photo', `The face is only ${Math.round(p.srcFaceH)} px tall in the original. Output will be upscaled and may look soft.`);
   const ratio = Math.max(c.cheekL, c.cheekR) / Math.max(1, Math.min(c.cheekL, c.cheekR));
   if (ratio > 1.35) add('warn', 'Uneven light on the face', 'One side of the face is darker. Shadows on the face are a common rejection reason; retake facing a window or light.');
   if (g.crownCut) add('warn', 'Top of hair was cut off in the original', 'The hair runs off the top edge of the photo. Usually accepted, but if the portal rejects it, retake with space above the head.');

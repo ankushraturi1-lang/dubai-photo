@@ -33,7 +33,7 @@ button{cursor:pointer}
 <header class="top"><div class="wrap">
   <div><h1>Dubai visa photo maker</h1>
   <p>Drop a clear front photo. You get a white-background, 35 × 45 mm passport JPEG framed like your accepted photos, with a check of the things that get photos rejected.</p></div>
-  <span class="priv">Runs in your browser · photos are never uploaded · version <span id="ver">2026-12-19.10</span></span>
+  <span class="priv">Runs in your browser · photos are never uploaded · version <span id="ver">2026-12-19.11</span></span>
 </div></header>
 
 <style>
@@ -144,6 +144,22 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
       <div class="verdict" id="verdict">Checks</div>
       <ul class="checks" id="checks"><li class="s-busy"><span>Results appear after a photo is processed.</span></li></ul>
     </div>
+<style>
+#redrawBox.rec{border-color:var(--warn);box-shadow:0 0 0 2px color-mix(in srgb,var(--warn) 30%,transparent)}
+#redrawBox .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#redrawBox a{text-decoration:none}
+#redrawPrompt{white-space:pre-wrap;font-size:13px;background:var(--card);border-radius:8px;padding:8px;margin:0}
+</style>
+    <div class="box ctl" id="redrawBox">
+      <h3>Redraw with AI (free)</h3>
+      <p class="hint" id="redrawWhy">Only needed for poor photos the tool cannot fix.</p>
+      <div class="row2">
+        <a class="btn" data-redraw href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a>
+        <a class="btn" data-redraw href="https://gemini.google.com/app" target="_blank" rel="noopener">Open Gemini</a>
+      </div>
+      <p class="hint" id="redrawMsg">Copies your team's prompt and opens the AI in a new tab. Drop the AI's result back here to finish it.</p>
+      <pre id="redrawPrompt" hidden></pre>
+    </div>
     <div class="box ctl">
       <h3>Adjust</h3>
       <label>Head height (top of hair to chin) <output id="headO">60%</output><input type="range" id="head" min="45" max="82" value="60"></label>
@@ -186,7 +202,8 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
       <li>Replaces the background with plain white, hair edges included</li>
       <li>Levels a tilted head by rotating the whole photo</li>
       <li>Frames the photo like your accepted 35 × 45 mm photos: head about 59% of the height, small space above the hair, wide shoulders showing, face centred</li>
-      <li>Studio enhance: evens lighting on the face, softens skin and grain, sharpens eyes and hair, warms the skin tone</li>
+      <li>Studio enhance: evens lighting on the face, softens skin and grain, sharpens eyes and hair, matches skin tone to your accepted photos</li>
+      <li>Free AI sharpening: small or blurry photos are upscaled automatically with a built-in AI model</li>
       <li>Warns when clothing is white or too light to stand out from the background</li>
       <li>Saves a JPEG at the portal's pixel size, within your KB limits</li>
     </ul>
@@ -209,7 +226,7 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 </div></section>
 
 <script src="jszip.min.js"></script>
-<script>window.__VER="2026-12-19.10"</script>
-<script type="module" src="app.js?v=2026-12-19.10"></script>
+<script>window.__VER="2026-12-19.11"</script>
+<script type="module" src="app.js?v=2026-12-19.11"></script>
 </body>
 </html>
