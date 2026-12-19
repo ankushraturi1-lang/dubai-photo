@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dubai visa photo maker</title>
+<meta name="claude:search" content="A browser tool that turns an ordinary front-facing photo into a Dubai / UAE visa photo: plain white background, ICAO head size and position, straightened, and a JPEG sized for the portal. Drop one or many photos, review the automatic checks, adjust, and save. Similar to a passport photo maker or ID photo editor. Photos are processed on the device and never uploaded.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b0d0c);--ink:light-dark(#0b0b10,#eef2ef);--mute:light-dark(#5b6068,#9aa39e);--line:light-dark(#e3e6e4,#25302a);--card:light-dark(#f5f7f6,#131a16);--green:#00a862;--mist:light-dark(#eafaf2,#07130d);--warn:light-dark(#a86400,#ffb547);--fail:light-dark(#c62828,#ff6b6b);--blue:#1c3ac4}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;line-height:1.05;margin:0}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+[hidden]{display:none!important}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{background:var(--green);color:#fff}
+.top .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:end;justify-content:space-between;padding-block:22px 20px}
+.top h1{font-size:clamp(30px,4.4vw,46px)}
+.top p{margin:6px 0 0;max-width:62ch;color:#eafff4}
+.top .priv{font-size:14px;background:rgba(0,0,0,.16);padding:6px 12px;border-radius:99px;white-space:nowrap}
+</style>
+<header class="top"><div class="wrap">
+  <div><h1>Dubai visa photo maker</h1>
+  <p>Drop a clear front photo. You get a white-background, ICAO-sized JPEG for the UAE portal, with a check of the things that get photos rejected.</p></div>
+  <span class="priv">Runs in your browser · photos are never uploaded</span>
+</div></header>
+
+<style>
+.work{display:grid;grid-template-columns:220px minmax(0,1fr) 340px;gap:20px;padding-block:22px}
+@media(max-width:1020px){.work{grid-template-columns:minmax(0,1fr) 320px}.queue{grid-column:1/-1}}
+@media(max-width:720px){.work{grid-template-columns:minmax(0,1fr)}}
+.drop{display:block;cursor:pointer;border:2px dashed var(--line);border-radius:14px;padding:16px;text-align:center;background:var(--card);transition:border-color .15s}
+.drop.over{border-color:var(--green);background:var(--mist)}
+.drop strong{display:block;font-family:"Space Grotesk";font-size:18px}
+.drop small{color:var(--mute)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-weight:600}
+.btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn.go{background:var(--green);color:#fff;border-color:var(--green)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.list{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+@media(max-width:1020px){.list{flex-direction:row;overflow-x:auto}.list li{flex:0 0 170px}}
+.list li button{width:100%;display:grid;grid-template-columns:44px minmax(0,1fr);gap:10px;align-items:center;text-align:left;padding:6px;border-radius:10px;border:1px solid transparent;background:none}
+.list li button[aria-current=true]{border-color:var(--ink);background:var(--card)}
+.list img{width:44px;height:56px;object-fit:cover;border-radius:6px;background:var(--card)}
+.list .nm{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.pill{font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:5px}
+.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.s-pass{color:var(--green)}.s-warn{color:var(--warn)}.s-fail{color:var(--fail)}.s-busy{color:var(--mute)}
+.qa{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+</style>
+<main class="wrap work">
+  <aside class="queue">
+    <label class="drop" id="drop">
+      <strong>Add photos</strong>
+      <small>Drop, paste or pick · JPG, PNG, WEBP · many at once</small>
+      <input id="file" type="file" accept="image/*" multiple hidden>
+    </label>
+    <ul class="list" id="list"></ul>
+    <div class="qa">
+      <button class="btn" id="zipBtn" disabled>Download all (.zip)</button>
+      <button class="btn" id="clearBtn" disabled>Clear list</button>
+    </div>
+  </aside>
+
+<style>
+.stage{display:flex;flex-direction:column;gap:12px}
+.frame{position:relative;background:repeating-conic-gradient(var(--card) 0 25%,var(--bg) 0 50%) 0 0/22px 22px;border:1px solid var(--line);border-radius:16px;display:grid;place-items:center;min-height:min(78vh,640px);padding:18px;overflow:hidden}
+.shot{position:relative;max-height:min(72vh,600px);max-width:100%;aspect-ratio:var(--ar,1016/1300);box-shadow:0 8px 30px rgba(0,0,0,.18)}
+.shot img,.shot canvas{display:block;width:100%;height:100%;object-fit:contain;background:#fff}
+.guide{position:absolute;inset:0;pointer-events:none}
+.guide div{position:absolute;left:0;right:0;border-top:1.5px dashed var(--green)}
+.guide span{position:absolute;right:4px;transform:translateY(-120%);font-size:11px;font-weight:600;color:#fff;background:var(--green);padding:1px 6px;border-radius:4px}
+.guide .v{top:0;bottom:0;left:50%;right:auto;border-top:0;border-left:1.5px dashed var(--green)}
+.empty{max-width:380px;text-align:center;color:var(--mute)}
+.empty h2{font-size:26px;color:var(--ink);margin-bottom:8px}
+@media(max-width:720px){.frame{min-height:0}}
+.busy{position:absolute;inset:0;display:none;place-items:center;background:color-mix(in srgb,var(--bg) 70%,transparent);font-weight:600}
+.busy.on{display:grid}
+.bar{height:6px;width:220px;background:var(--line);border-radius:9px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;background:var(--green);width:0;transition:width .2s}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;background:none;min-height:40px;padding:0 14px;font-weight:600}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.meta{color:var(--mute);font-size:14px;margin-left:auto}
+</style>
+  <section class="stage" aria-label="Preview">
+    <div class="tabs">
+      <div class="seg" role="group" aria-label="View">
+        <button id="vAfter" aria-pressed="true">Result</button>
+        <button id="vBefore" aria-pressed="false">Original</button>
+      </div>
+      <label style="display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;min-height:40px"><input type="checkbox" id="guides" checked style="width:18px;height:18px"> Guides</label>
+      <span class="meta"><span id="meta"></span><span id="engineTag"></span></span>
+    </div>
+    <div class="frame" id="frame">
+      <div class="empty" id="empty">
+        <h2>No photo yet</h2>
+        <p>Add a client photo on the left. A phone photo against any plain wall works best: face the camera, eyes open, mouth closed, shoulders in frame.</p>
+        <div class="bar" style="margin-inline:auto"><i id="loadBar"></i></div>
+        <small id="loadTxt">Loading face models…</small>
+      </div>
+      <div class="shot" id="shot" hidden>
+        <img id="outImg" alt="Processed visa photo"><canvas id="live" hidden></canvas>
+        <div class="guide" id="guide"></div>
+      </div>
+      <div class="busy" id="busy">Processing…</div>
+    </div>
+  </section>
+
+<style>
+.side{display:flex;flex-direction:column;gap:16px}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px}
+.box h3{font-size:18px;margin-bottom:10px}
+.checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.checks li{display:grid;grid-template-columns:18px minmax(0,1fr);gap:8px;font-size:14px;line-height:1.35}
+.checks li::before{content:"";width:12px;height:12px;border-radius:50%;margin-top:3px;background:currentColor}
+.checks b{font-weight:600;color:var(--ink)}
+.checks small{display:block;color:var(--mute)}
+.verdict{font-family:"Space Grotesk";font-size:20px;margin-bottom:10px}
+.ctl{display:grid;gap:12px}
+.ctl label{display:grid;gap:4px;font-size:14px;font-weight:500}
+.ctl output{color:var(--mute);font-weight:400}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between}
+input[type=range]{width:100%;accent-color:var(--green);min-height:28px}
+select,input[type=number]{min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 10px;font-size:16px;width:100%}
+.kb{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.dl{display:grid;gap:8px}
+.hint{font-size:13px;color:var(--mute);margin:0}
+</style>
+  <aside class="side">
+    <div class="box" id="checkBox">
+      <div class="verdict" id="verdict">Checks</div>
+      <ul class="checks" id="checks"><li class="s-busy"><span>Results appear after a photo is processed.</span></li></ul>
+    </div>
+    <div class="box ctl">
+      <h3>Adjust</h3>
+      <label>Head size <output id="headO">100%</output><input type="range" id="head" min="85" max="115" value="100"></label>
+      <label>Move head up / down <output id="shiftO">0</output><input type="range" id="shift" min="-8" max="8" value="0"></label>
+      <label>Brightness <output id="brightO">0</output><input type="range" id="bright" min="-20" max="20" value="0"></label>
+      <label class="row" style="display:flex">Auto colour &amp; exposure <input type="checkbox" id="auto" checked style="width:22px;height:22px"></label>
+      <button class="btn" id="resetBtn">Reset adjustments</button>
+    </div>
+    <div class="box ctl">
+      <h3>Output</h3>
+      <label>Format <select id="preset"></select></label>
+      <div class="kb">
+        <label>Min KB <input type="number" id="minKB" min="0" max="5000" step="10"></label>
+        <label>Max KB <input type="number" id="maxKB" min="20" max="5000" step="10"></label>
+      </div>
+      <div class="dl">
+        <button class="btn go" id="dlBtn" disabled>Download JPG</button>
+        <p class="hint" id="dlHint">Or right-click the photo and choose “Save image as…”. The saved file is the exact JPEG.</p>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<style>
+.rules{background:var(--mist);border-top:1px solid var(--line)}
+.rules .wrap{padding-block:30px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}
+.rules h2{font-size:24px;margin-bottom:10px}
+.rules ul{margin:0;padding-left:18px}
+.rules li{margin-bottom:4px}
+.rules p{margin:0 0 8px}
+</style>
+<section class="rules"><div class="wrap">
+  <div>
+    <h2>What the tool does</h2>
+    <ul>
+      <li>Replaces the background with plain white, hair edges included</li>
+      <li>Levels a tilted head by rotating the whole photo</li>
+      <li>Sizes and centres the head the way your accepted Dubai photos are framed</li>
+      <li>Corrects colour cast and exposure for the whole photo</li>
+      <li>Warns when clothing is white or too light to stand out from the background</li>
+      <li>Saves a JPEG at the portal's pixel size, within your KB limits</li>
+    </ul>
+  </div>
+  <div>
+    <h2>What it will not do</h2>
+    <p>It never redraws the person: no new clothes, no changing the expression, opening eyes, turning the head or smoothing skin. The visa photo is matched against the passport, so a redrawn face puts the application at risk.</p>
+    <p>If a check says <b>retake</b>, ask the client for a new photo.</p>
+  </div>
+  <div>
+    <h2>Taking the photo</h2>
+    <ul>
+      <li>Face the camera, eyes open, mouth closed, no smile</li>
+      <li>Even light from the front, no shadow on one side of the face</li>
+      <li>Head and shoulders in frame, with space above the head</li>
+      <li>No dark or tinted glasses and no glare; religious head coverings only, face fully visible</li>
+      <li>Send the original file. WhatsApp compresses photos, so use “Document” mode</li>
+    </ul>
+  </div>
+</div></section>
+
+<script src="jszip.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

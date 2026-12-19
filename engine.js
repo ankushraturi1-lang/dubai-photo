@@ -1,0 +1,488 @@
+// Visa photo engine: runs fully in the browser. No photo leaves the device.
+// Face landmarks + matting come from Human (github.com/vladmandic/human), MIT licence.
+import { Human } from './human.esm.js';
+
+const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
+
+export const PRESETS = {
+  dubai: { label: 'Dubai / UAE online – 1016 × 1300 px', w: 1016, h: 1300, minKB: 500, maxKB: 990, head: 0.55, top: 0.05 },
+  gdrfa: { label: 'GDRFA upload – 1016 × 1300 px, 200–600 KB', w: 1016, h: 1300, minKB: 200, maxKB: 600, head: 0.55, top: 0.05 },
+  uaeIcao: { label: 'UAE 43 × 55 mm, ICAO head size – 600 dpi', w: 1016, h: 1300, minKB: 200, maxKB: 990, head: 0.72, top: 0.08 },
+  icao2x2: { label: 'ICAO 51 × 51 mm (2 × 2 in) – 600 × 600 px', w: 600, h: 600, minKB: 50, maxKB: 990, head: 0.72, top: 0.10 },
+  p3545: { label: '35 × 45 mm – 413 × 531 px', w: 413, h: 531, minKB: 30, maxKB: 990, head: 0.74, top: 0.08 },
+};
+
+
+let human = null;
+
+// ---------- model loading ----------
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src));
+    document.head.appendChild(s);
+  });
+}
+function b64ToBytes(b64) {
+  const bin = atob(b64); const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
+
+// which backend is fastest here: a real GPU (WebGL), else WebAssembly SIMD (fast on any CPU)
+function pickBackend() {
+  const forced = new URLSearchParams(location.search).get('backend') || window.__backend;
+  if (forced) return forced;
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+    if (!gl) return 'wasm';
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const r = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+    if (/swiftshader|llvmpipe|software|basic render/i.test(r)) return 'wasm';
+    return 'webgl';
+  } catch { return 'wasm'; }
+}
+export let backendInUse = '';
+const triedBackends = new Set();
+
+export async function init(onProgress = () => {}) {
+  if (human) return human;
+  // weights ship as .js files (works from a plain file and from any host); serve them to tfjs through fetch
+  const files = [...MODEL_FILES, 'wasm'];
+  let done = 0;
+  const have = m => window.__W && window.__W[m === 'wasm' ? 'tfjs-backend-wasm-simd.wasm' : m + '.bin'];
+  await Promise.all(files.map(m => (have(m) ? Promise.resolve() : loadScript(`models/${m}.bin.js`)).then(() => onProgress(0.8 * ++done / files.length))));
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (url, opts) => {
+    const u = typeof url === 'string' ? url : (url && url.url) || String(url);
+    const name = u.split('/').pop().split('?')[0];
+    if (window.__W && window.__W[name]) {
+      const type = name.endsWith('.wasm') ? 'application/wasm' : name.endsWith('.json') ? 'application/json' : 'application/octet-stream';
+      const body = name.endsWith('.json') ? window.__W[name] : b64ToBytes(window.__W[name]);
+      return Promise.resolve(new Response(body, { headers: { 'Content-Type': type } }));
+    }
+    return realFetch(url, opts);
+  };
+  const base = window.__BASE || new URL('models/', location.href).href;
+  human = new Human({
+    modelBasePath: base,
+    wasmPath: base,
+    backend: pickBackend(),
+    cacheModels: false,
+    warmup: 'none',
+    cacheSensitivity: 0,
+    skipAllowed: false,
+    debug: false,
+    filter: { enabled: false },
+    gesture: { enabled: false },
+    body: { enabled: false },
+    hand: { enabled: false },
+    object: { enabled: false },
+    face: {
+      enabled: true,
+      detector: { rotation: true, maxDetected: 3, minConfidence: 0.3, skipFrames: 0, skipTime: 0 },
+      mesh: { enabled: true },
+      iris: { enabled: true },
+      emotion: { enabled: true, skipFrames: 0, skipTime: 0 },
+      description: { enabled: false },
+      antispoof: { enabled: false }, liveness: { enabled: false }, attention: { enabled: false },
+    },
+    segmentation: { enabled: true, modelPath: 'rvm.json', ratio: 0.5, mode: 'alpha' },
+  });
+  window.__human = human;
+  const order = [human.config.backend, 'wasm', 'webgl', 'cpu'].filter((v, i, a) => a.indexOf(v) === i);
+  let ok = false;
+  for (const be of order) {
+    try { human.config.backend = be; await human.init(); if (human.tf.getBackend() === be) { ok = true; break; } } catch (e) { console.warn('backend', be, e); }
+  }
+  if (!ok) await human.init();
+  backendInUse = human.tf.getBackend();
+  await human.load();
+  onProgress(0.9);
+  // warm up once so the first real photo is not slowed by shader / kernel compilation
+  try {
+    const w = mk(256, 256); const x = w.getContext('2d'); x.fillStyle = '#999'; x.fillRect(0, 0, 256, 256);
+    await human.detect(letterbox(w, DET).c);
+    const t = await human.segmentation(letterbox(w, segSize()).c); if (t) t.dispose();
+  } catch {}
+  onProgress(1);
+  return human;
+}
+const segSize = () => 512; // same size on every engine: the matting model keeps state sized to its input
+
+// ---------- helpers ----------
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+const ctx2 = c => c.getContext('2d', { willReadFrequently: true });
+const lum = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+
+function median(arr) { if (!arr.length) return 0; const a = Float32Array.from(arr).sort(); return a[a.length >> 1]; }
+
+// every model input is letterboxed onto a fixed square so the GPU texture pool does not grow per image size
+function letterbox(canvas, S, fill = '#808080') {
+  const k = Math.min(S / canvas.width, S / canvas.height);
+  const w = Math.round(canvas.width * k), h = Math.round(canvas.height * k);
+  const ox = Math.floor((S - w) / 2), oy = Math.floor((S - h) / 2);
+  const c = mk(S, S); const x = c.getContext('2d');
+  x.fillStyle = fill; x.fillRect(0, 0, S, S); x.imageSmoothingQuality = 'high'; x.drawImage(canvas, ox, oy, w, h);
+  return { c, k, ox, oy, w, h };
+}
+
+const DET = 1024;
+async function detectFaces(canvas) {
+  if (window.__simBroken && human.tf.getBackend() === window.__simBroken) return [];
+  const L = letterbox(canvas, DET);
+  const res = await human.detect(L.c);
+  const back = p => [(p[0] - L.ox) / L.k, (p[1] - L.oy) / L.k, p[2]];
+  return (res.face || []).filter(f => f.mesh && f.mesh.length >= 468)
+    .map(f => ({ ...f, mesh: f.mesh.map(back), box: [(f.box[0] - L.ox) / L.k, (f.box[1] - L.oy) / L.k, f.box[2] / L.k, f.box[3] / L.k] }))
+    .sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3]);
+}
+
+let segToggle = false;
+export let usedCpuMatte = false;
+async function segment(canvas, face) {
+  const runAt = async S => {
+    segToggle = !segToggle; human.config.segmentation.ratio = segToggle ? 0.5 : 0.5001; // resets RVM's recurrent state
+    const L = letterbox(canvas, S, '#d0d0d0');
+    let t = await human.segmentation(L.c); if (t) t.dispose(); // first pass settles the recurrent state
+    t = await human.segmentation(L.c);
+    if (!t) throw new Error('Background model did not run');
+    const [h, w] = t.shape; const d = await t.data(); t.dispose();
+    return { L, d, w, h };
+  };
+  // some GPUs return a broken matte (all on / all off); detect and redo on the CPU
+  const bad = ({ L, d, w }) => {
+    let on = 0, n = 0, edge = 0, en = 0;
+    for (let y = L.oy; y < L.oy + L.h; y += 4) for (let x = L.ox; x < L.ox + L.w; x += 4) { on += d[(y * w + x) * 4 + 3] > 128; n++; }
+    const y = L.oy + 1; for (let x = L.ox; x < L.ox + L.w; x += 4) { edge += d[(y * w + x) * 4 + 3] > 128; en++; }
+    const f = on / n;
+    // the face centre must be solid foreground
+    const fx = Math.round(L.ox + face[0] * L.k), fy = Math.round(L.oy + face[1] * L.k), fr = Math.max(2, Math.round(face[2] * L.k * 0.2));
+    let fon = 0, fn = 0;
+    for (let y = fy - fr; y <= fy + fr; y += 2) for (let x = fx - fr; x <= fx + fr; x += 2) { if (x < 0 || y < 0 || x >= w || y >= L.oy + L.h) continue; fon += d[(y * w + x) * 4 + 3] > 200; fn++; }
+    // a real matte is smooth; a broken GPU run looks striped
+    let rough = 0, rn = 0;
+    for (let y = L.oy + 2; y < L.oy + L.h - 2; y += 6) for (let x = L.ox + 1; x < L.ox + L.w - 1; x += 2) { rough += Math.abs(d[(y * w + x) * 4 + 3] - d[(y * w + x + 1) * 4 + 3]); rn++; }
+    return f < 0.03 || f > 0.97 || edge / en > 0.9 || (fn && fon / fn < 0.85) || rough / rn > 12;
+  };
+  let r = await runAt(segSize());
+  if (backendInUse === 'webgl' && bad(r)) {
+    const tf = human.tf, prev = tf.getBackend();
+    for (const be of ['wasm', 'cpu']) {
+      try { if (await tf.setBackend(be)) { r = await runAt(512); usedCpuMatte = true; break; } } catch {}
+    }
+    await tf.setBackend(prev);
+  }
+  const { L, d, w, h } = r;
+  const a = mk(w, h); const ac = ctx2(a); const id = ac.createImageData(w, h);
+  for (let i = 0, j = 0; i < w * h; i++, j += 4) { id.data[j] = id.data[j + 1] = id.data[j + 2] = 255; id.data[j + 3] = d[j + 3]; }
+  ac.putImageData(id, 0, 0);
+  const full = mk(canvas.width, canvas.height); const fc = ctx2(full);
+  fc.imageSmoothingQuality = 'high';
+  fc.drawImage(a, L.ox, L.oy, L.w, L.h, 0, 0, full.width, full.height);
+  const all = fc.getImageData(0, 0, full.width, full.height).data;
+  const out = new Uint8ClampedArray(full.width * full.height);
+  for (let i = 0; i < out.length; i++) out[i] = all[i * 4 + 3];
+  return out;
+}
+
+function samplePatch(px, W, H, p, r) {
+  const out = [];
+  for (let y = Math.round(p[1] - r); y <= p[1] + r; y++) for (let x = Math.round(p[0] - r); x <= p[0] + r; x++) {
+    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+    const i = (y * W + x) * 4; out.push([px[i], px[i + 1], px[i + 2]]);
+  }
+  return out;
+}
+const toCbCr = (r, g, b) => [128 - 0.168736 * r - 0.331264 * g + 0.5 * b, 128 + 0.5 * r - 0.418688 * g - 0.081312 * b];
+
+function laplacianVar(px, W, box) {
+  // sharpness on face region, normalised to ~300px face width
+  const [x0, y0, bw, bh] = box.map(Math.round);
+  const step = Math.max(1, Math.round(bw / 300));
+  let s = 0, s2 = 0, n = 0;
+  const g = (x, y) => { const i = (y * W + x) * 4; return lum(px[i], px[i + 1], px[i + 2]); };
+  for (let y = y0 + step; y < y0 + bh - step; y += step) for (let x = x0 + step; x < x0 + bw - step; x += step) {
+    const v = 4 * g(x, y) - g(x - step, y) - g(x + step, y) - g(x, y - step) - g(x, y + step);
+    s += v; s2 += v * v; n++;
+  }
+  return n ? s2 / n - (s / n) ** 2 : 0;
+}
+
+// ---------- analysis (expensive, once per photo) ----------
+export async function analyze(source) {
+  if (!human) await init();
+  const bmp = source instanceof ImageBitmap ? source : await createImageBitmap(source, { imageOrientation: 'from-image' });
+  const k0 = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
+  const c0 = mk(bmp.width * k0, bmp.height * k0);
+  ctx2(c0).drawImage(bmp, 0, 0, c0.width, c0.height);
+
+  let faces = await detectFaces(c0);
+  // some laptop graphics chips return garbage to Chrome: if nothing is found, retry on the other engines
+  // and keep using whichever one works
+  if (!faces.length) {
+    const start = backendInUse;
+    for (const be of ['wasm', 'cpu', 'webgl']) {
+      if (be === start || triedBackends.has(be)) continue;
+      triedBackends.add(be);
+      try {
+        human.config.backend = be; await human.init();
+        if (human.tf.getBackend() !== be) continue;
+        backendInUse = be;
+        faces = await detectFaces(c0);
+        if (!faces.length) faces = await detectFaces(c0); // first run after switching can come back empty
+        if (faces.length) break;
+      } catch (e) { console.warn('backend retry', be, e); }
+    }
+    if (!faces.length && backendInUse !== start) { try { human.config.backend = start; await human.init(); backendInUse = human.tf.getBackend(); } catch {} }
+  }
+  if (!faces.length) return { ok: false, error: 'No face found. Use a clear, front-facing photo of one person.' };
+  const faceCount = faces.length;
+  let f = faces[0];
+  const eyeL = mid(f.mesh[33], f.mesh[133]), eyeR = mid(f.mesh[362], f.mesh[263]);
+  const roll = Math.atan2(eyeR[1] - eyeL[1], eyeR[0] - eyeL[0]);
+
+  // straighten: rotate whole photo so the eyes are level (no face editing)
+  let c1 = c0;
+  if (Math.abs(roll) > 0.004) {
+    const piv = mid(eyeL, eyeR);
+    c1 = mk(c0.width, c0.height); const x = ctx2(c1);
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(c0, 0, 0); // corners keep the unrotated pixels (wall or clothing) instead of empty wedges
+    x.translate(piv[0], piv[1]); x.rotate(-roll); x.translate(-piv[0], -piv[1]);
+    x.drawImage(c0, 0, 0);
+    // rotate the landmarks with the photo instead of detecting again
+    const cs = Math.cos(-roll), sn = Math.sin(-roll);
+    const rot = p => { const dx = p[0] - piv[0], dy = p[1] - piv[1]; return [piv[0] + dx * cs - dy * sn, piv[1] + dx * sn + dy * cs, p[2]]; };
+    f = { ...f, mesh: f.mesh.map(rot) };
+  }
+  const W = c1.width, H = c1.height;
+  const px = ctx2(c1).getImageData(0, 0, W, H).data;
+  const alpha = await segment(c1, [(f.mesh[234][0] + f.mesh[454][0]) / 2, f.mesh[1][1], dist(f.mesh[234], f.mesh[454])]);
+
+  const m = f.mesh;
+  const chin = m[152], forehead = m[10];
+  const faceL = m[234], faceR = m[454];
+  const faceW = dist(faceL, faceR);
+  const faceH = dist(forehead, chin);
+  const cx = (faceL[0] + faceR[0]) / 2;
+
+  // original background colour (for white balance)
+  const bg = [];
+  for (let y = 0; y < chin[1]; y += 3) for (let x = 0; x < W; x += 3) { const i = y * W + x; if (alpha[i] < 10 && alpha[i] !== undefined) { const j = i * 4; if (px[j + 3] > 0) bg.push([px[j], px[j + 1], px[j + 2]]); } }
+  const bgMed = bg.length > 50 ? [0, 1, 2].map(c => median(bg.map(p => p[c]))) : null;
+
+  // matte refinement: on a plain wall, anything near the person that clearly differs from the wall is solid
+  // (fixes see-through turbans, dark hair buns, dark clothes against light walls)
+  if (bgMed) {
+    let v = 0; for (const p of bg) v += (p[0] - bgMed[0]) ** 2 + (p[1] - bgMed[1]) ** 2 + (p[2] - bgMed[2]) ** 2;
+    const sd = Math.sqrt(v / bg.length / 3);
+    if (sd < 22) {
+      const t0 = Math.max(45, sd * 3.2), t1 = t0 + 55;
+      for (let i = 0; i < W * H; i++) {
+        const a = alpha[i]; if (a < 20 || a > 245) continue;
+        const j = i * 4;
+        const dc = Math.hypot(px[j] - bgMed[0], px[j + 1] - bgMed[1], px[j + 2] - bgMed[2]);
+        if (dc > t0) alpha[i] = Math.max(a, 255 * clamp((dc - t0) / (t1 - t0), 0, 1));
+      }
+      // grow the person outward into clearly non-wall pixels around the head (turban knots, hair buns)
+      const x0 = Math.max(0, Math.round(cx - faceW * 0.7)), x1 = Math.min(W - 1, Math.round(cx + faceW * 0.7));
+      const yMax = Math.min(H - 1, Math.round(forehead[1]));
+      const q = new Int32Array(W * H); let qh = 0, qt = 0;
+      const strong = i => { const j = i * 4; return Math.hypot(px[j] - bgMed[0], px[j + 1] - bgMed[1], px[j + 2] - bgMed[2]) > t0 + 20; };
+      for (let y = 0; y <= yMax; y++) for (let x = x0; x <= x1; x++) { const i = y * W + x; if (alpha[i] > 200) q[qt++] = i; }
+      while (qh < qt) {
+        const i = q[qh++], x = i % W, y = (i / W) | 0;
+        for (const k of [i - 1, i + 1, i - W, i + W]) {
+          const kx = k % W, ky = (k / W) | 0;
+          if (k < 0 || ky > yMax || kx < x0 || kx > x1 || Math.abs(kx - x) > 1 || alpha[k] > 200) continue;
+          if (!strong(k)) continue;
+          alpha[k] = 255; q[qt++] = k;
+        }
+      }
+    }
+  }
+
+  // crown = top of hair / head covering, from the matte
+  const tops = [];
+  for (let x = Math.round(cx - faceW * 0.3); x <= cx + faceW * 0.3; x += 2) {
+    if (x < 0 || x >= W) continue;
+    for (let y = 0; y < forehead[1]; y++) if (alpha[y * W + x] > 128) { tops.push(y); break; }
+  }
+  tops.sort((a, b) => a - b);
+  let crown = tops.length ? tops[Math.floor(tops.length * 0.15)] : forehead[1] - faceH * 0.28;
+  let crownFromMatte = true;
+  if (!tops.length || crown > forehead[1] - faceH * 0.05 || crown < forehead[1] - faceH * 1.3) { crown = forehead[1] - faceH * 0.28; crownFromMatte = false; }
+  const crownCut = crown <= 2; // head touches top edge of photo
+
+  // skin model from cheeks + forehead
+  const skin = [];
+  for (const i of [50, 280, 101, 330, 205, 425, 151, 9]) skin.push(...samplePatch(px, W, H, m[i], Math.max(2, faceW * 0.025)));
+  const cbcr = skin.map(([r, g, b]) => toCbCr(r, g, b));
+  const mcb = median(cbcr.map(v => v[0])), mcr = median(cbcr.map(v => v[1]));
+  const scb = Math.max(3, Math.sqrt(cbcr.reduce((s, v) => s + (v[0] - mcb) ** 2, 0) / cbcr.length));
+  const scr = Math.max(3, Math.sqrt(cbcr.reduce((s, v) => s + (v[1] - mcr) ** 2, 0) / cbcr.length));
+  const skinL = median(skin.map(([r, g, b]) => lum(r, g, b)));
+  const cheekL = median(samplePatch(px, W, H, m[205], faceW * 0.04).map(p => lum(...p)));
+  const cheekR = median(samplePatch(px, W, H, m[425], faceW * 0.04).map(p => lum(...p)));
+
+  // hair / head covering model (between crown and forehead)
+  const hairPx = [];
+  for (let y = Math.round(crown + (forehead[1] - crown) * 0.2); y < forehead[1] - faceH * 0.06; y += 2)
+    for (let x = Math.round(cx - faceW * 0.25); x < cx + faceW * 0.25; x += 2) {
+      const i = y * W + x; if (alpha[i] > 200) hairPx.push([px[i * 4], px[i * 4 + 1], px[i * 4 + 2]]);
+    }
+  const hair = hairPx.length > 20 ? [0, 1, 2].map(c => median(hairPx.map(p => p[c]))) : [30, 25, 22];
+
+  // pose / expression checks
+  const rot = f.rotation?.angle || { yaw: 0, pitch: 0 };
+  const yaw = rot.yaw * 180 / Math.PI, pitch = rot.pitch * 180 / Math.PI;
+  const ear = (a, b, c, d) => dist(m[a], m[b]) / dist(m[c], m[d]);
+  const eyeOpen = Math.min(ear(159, 145, 33, 133), ear(386, 374, 362, 263));
+  const mouthGap = dist(m[13], m[14]) / faceH;
+  const emo = Object.fromEntries((f.emotion || []).map(e => [e.emotion, e.score]));
+  // asymmetry of face edges vs nose = sideways turn independent of model angle
+  const noseX = m[1][0];
+  const turn = (noseX - faceL[0]) / Math.max(1, faceR[0] - noseX);
+  const sharp = laplacianVar(px, W, [cx - faceW * 0.35, m[168][1], faceW * 0.7, chin[1] - m[168][1]]);
+  const bottomRoom = (H - chin[1]) / faceH; // body below chin available in photo
+  // clothing colour on the shoulders (white clothes vanish into a white background)
+  const cl = [];
+  for (let y = Math.round(chin[1] + faceH * 0.35); y < Math.min(H, chin[1] + faceH * 0.9); y += 3)
+    for (const side of [-1, 1]) for (let x = Math.round(cx + side * faceW * 0.55); Math.abs(x - cx) < faceW * 1.1 && x >= 0 && x < W; x += 3 * side) {
+      const i = y * W + x; if (alpha[i] > 220) cl.push(lum(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]));
+    }
+  const clothL = cl.length > 30 ? median(cl) : null;
+
+  return {
+    ok: true, px, alpha, W, H, mesh: m, faceCount,
+    geo: { crown, chin: chin[1], forehead: forehead[1], cx, faceW, faceH, eyeY: (m[33][1] + m[263][1]) / 2, crownFromMatte, crownCut, bottomRoom },
+    color: { clothL, mcb, mcr, scb, scr, skinL, cheekL, cheekR, hair, bgMed },
+    pose: { roll: roll * 180 / Math.PI, yaw, pitch, turn, eyeOpen, mouthGap, emo, sharp, srcFaceH: faceH / k0 },
+  };
+}
+
+// ---------- render (cheap, re-run when sliders move) ----------
+export function render(A, opt) {
+  const { W, H, px, alpha, geo, color } = A;
+  const P = opt.preset;
+  const outW = P.w, outH = P.h;
+
+  // tone: white balance from original wall colour + exposure from skin
+  let gain = [1, 1, 1];
+  if (opt.autoColor && color.bgMed) {
+    const [r, g, b] = color.bgMed; const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx > 60 && (mx - mn) / mx < 0.18) { const avg = (r + g + b) / 3; gain = [avg / r, avg / g, avg / b].map(v => clamp(1 + (v - 1) * 0.7, 0.88, 1.15)); }
+  }
+  const targetL = 162 + (opt.brightness || 0) * 2.2;
+  const sL = lum(color.skinL * gain[0], color.skinL * gain[1], color.skinL * gain[2]) || 128;
+  const gamma = opt.autoColor ? clamp(Math.log(targetL / 255) / Math.log(clamp(sL, 20, 250) / 255), 0.72, 1.35) : clamp(1 - (opt.brightness || 0) * 0.012, 0.6, 1.4);
+  const lut = [0, 1, 2].map(c => { const t = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) t[v] = 255 * Math.pow(clamp(v * gain[c], 0, 255) / 255, gamma); return t; });
+
+  // subject layer: rebuilt only when tone settings change; head size / position only redraw (instant)
+  const toneKey = gain.join() + '|' + gamma.toFixed(4);
+  let subj = A._subj;
+  if (!subj || A._toneKey !== toneKey) {
+  subj = A._subj || mk(W, H); const sc = ctx2(subj); const id = sc.createImageData(W, H); const d = id.data;
+  for (let i = 0, j = 0; i < W * H; i++, j += 4) {
+    let r = lut[0][px[j]], g = lut[1][px[j + 1]], b = lut[2][px[j + 2]];
+    // un-mix the old background from soft hair edges so no grey halo remains
+    const a = alpha[i] / 255;
+    if (a > 0.15 && a < 0.95 && color.bgMed) {
+      const bgc = color.bgMed;
+      r = clamp((r - (1 - a) * lut[0][bgc[0]] * 0.4) / (1 - (1 - a) * 0.4), 0, 255);
+      g = clamp((g - (1 - a) * lut[1][bgc[1]] * 0.4) / (1 - (1 - a) * 0.4), 0, 255);
+      b = clamp((b - (1 - a) * lut[2][bgc[2]] * 0.4) / (1 - (1 - a) * 0.4), 0, 255);
+    }
+    d[j] = r; d[j + 1] = g; d[j + 2] = b; d[j + 3] = alpha[i];
+  }
+  sc.putImageData(id, 0, 0);
+  A._subj = subj; A._toneKey = toneKey;
+  }
+
+  // geometry: head height & position
+  const headPx = geo.chin - geo.crown;
+  // if the original stops close below the chin, enlarge the head (up to the ICAO 74%) instead of inventing body
+  const bodyPx = H - geo.chin;
+  const needHead = (1 - P.top) / (1 + bodyPx / headPx);
+  const baseHead = Math.min(Math.max(P.head, needHead), Math.max(P.head, 0.74));
+  const s = (baseHead * (opt.headScale || 1) * outH) / headPx;
+  const crownOut = P.top * outH + (opt.shiftY || 0) * outH;
+  const tx = outW / 2 - geo.cx * s;
+  const ty = crownOut - geo.crown * s;
+
+  const out = opt.target && opt.target.width === outW && opt.target.height === outH ? opt.target : mk(outW, outH);
+  const oc = out.getContext('2d');
+  oc.fillStyle = '#fff'; oc.fillRect(0, 0, outW, outH);
+  oc.imageSmoothingQuality = 'high';
+  oc.drawImage(subj, tx, ty, W * s, H * s);
+
+  // body cut off by bottom of the original photo: extend the last rows of clothing downward
+  const srcBottomOut = ty + H * s;
+  let extended = false;
+  if (srcBottomOut < outH - 1) {
+    // fill the strip below the photo with a soft-blurred copy of the last rows (clothing), never streaks
+    const band = Math.max(4, Math.round(H * 0.03));
+    const strip = mk(W, band); const stc = strip.getContext('2d');
+    stc.filter = `blur(${Math.max(2, Math.round(W / 60))}px)`; stc.drawImage(subj, 0, H - band, W, band, 0, 0, W, band);
+    oc.drawImage(strip, 0, band * 0.5, W, band * 0.5, tx, srcBottomOut - 2, W * s, outH - srcBottomOut + 2);
+    extended = (outH - srcBottomOut) / outH > 0.015;
+  }
+  const headTopOut = ty + geo.crown * s;
+  return { canvas: out, meta: { headRatio: baseHead * (opt.headScale || 1), scale: s, extended, headTopOut, chinOut: ty + geo.chin * s, upscaled: s > 1.6, gamma, gain } };
+}
+
+// ---------- checks ----------
+export function checks(A, R, opt) {
+  const p = A.pose, g = A.geo, c = A.color, list = [];
+  const add = (level, title, detail) => list.push({ level, title, detail });
+  if (A.faceCount > 1) add('warn', 'More than one face found', 'Only the largest face was used. The photo must show the applicant alone.');
+  const yawBad = Math.max(Math.abs(p.yaw), Math.abs(Math.log(p.turn)) * 40);
+  if (yawBad > 14) add('fail', 'Head turned to one side', 'Retake facing the camera straight. This cannot be fixed without changing the face.');
+  else if (yawBad > 8) add('warn', 'Head slightly turned', 'Check both ears / face edges look equally visible.');
+  else add('pass', 'Facing the camera', '');
+  if (Math.abs(p.pitch) > 15) add('warn', 'Chin tilted up or down', 'Retake with the head level.');
+  add('pass', Math.abs(p.roll) > 0.5 ? `Head tilt straightened (${p.roll.toFixed(1)}°)` : 'Head level', '');
+  if (p.eyeOpen < 0.17) add('fail', 'Eyes look closed or half-closed', 'Retake with eyes fully open.');
+  else add('pass', 'Eyes open', '');
+  if (p.mouthGap > 0.035) add('fail', 'Mouth open', 'Retake with mouth closed.');
+  else if ((p.emo.happy || 0) > 0.55) add('warn', 'Smile detected', 'Dubai/ICAO wants a neutral expression. Retake if the smile shows teeth or is wide.');
+  else add('pass', 'Neutral expression', '');
+  if (p.sharp < 40) add('warn', 'Photo looks soft / blurry', 'Use the original camera file, not a WhatsApp-forwarded copy.');
+  if (p.srcFaceH < 220) add('warn', 'Low resolution photo', `The face is only ${Math.round(p.srcFaceH)} px tall in the original. Output will be upscaled and may look soft.`);
+  const ratio = Math.max(c.cheekL, c.cheekR) / Math.max(1, Math.min(c.cheekL, c.cheekR));
+  if (ratio > 1.35) add('warn', 'Uneven light on the face', 'One side of the face is darker. Shadows on the face are a common rejection reason; retake facing a window or light.');
+  if (g.crownCut) add('fail', 'Top of head is cut off', 'The original photo crops the head. Retake with space above the head.');
+  if (!g.crownFromMatte) add('warn', 'Top of head estimated', 'Hair line could not be traced; check the head size visually.');
+  if (R.meta.extended) add('warn', 'Shoulders were cut off in the original', 'Clothing was extended to fill the frame. Prefer a photo that shows the shoulders.');
+  if (c.clothL != null && c.clothL > 215) add('warn', 'White or very light clothing', 'Light clothes blend into the white background, a common rejection reason. Ask the client to wear a darker or coloured top.');
+  if (c.bgMed) {
+    const [r, gg, b] = c.bgMed; const sat = (Math.max(r, gg, b) - Math.min(r, gg, b)) / Math.max(1, Math.max(r, gg, b));
+    add('pass', 'Background replaced with plain white', sat > 0.18 ? 'Original wall was coloured; check hair edges for a colour fringe.' : '');
+  }
+  return list;
+}
+
+// ---------- encoding to a size window ----------
+export async function encode(canvas, minKB, maxKB) {
+  const blobAt = q => new Promise(r => canvas.toBlob(r, 'image/jpeg', q));
+  let lo = 0.5, hi = 1.0, best = null;
+  const top = await blobAt(1.0);
+  if (top.size / 1024 <= maxKB) {
+    if (top.size / 1024 >= minKB) {
+      // find the lowest quality still above min? No: highest quality that fits max is top itself.
+      return { blob: top, q: 1.0, kb: top.size / 1024, note: '' };
+    }
+    return { blob: top, q: 1.0, kb: top.size / 1024, note: `Max quality gives ${Math.round(top.size / 1024)} KB, below the ${minKB} KB minimum set. Most portals accept smaller files; lower the minimum if yours does.` };
+  }
+  for (let k = 0; k < 9; k++) {
+    const q = (lo + hi) / 2; const b = await blobAt(q);
+    if (b.size / 1024 <= maxKB) { best = { blob: b, q }; lo = q; } else hi = q;
+  }
+  if (!best) { const b = await blobAt(0.5); best = { blob: b, q: 0.5 }; }
+  return { ...best, kb: best.blob.size / 1024, note: '' };
+}
+export const __mem = () => human ? human.tf.memory() : null;
