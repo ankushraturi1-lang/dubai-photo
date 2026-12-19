@@ -1,9 +1,9 @@
-import * as E from './engine.js?v=2026-12-19.8';
+import * as E from './engine.js?v=2026-12-19.9';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
 let cur = null, view = 'after', ready = false, dl = null, queueRunning = false;
-const DEF_ADJ = () => ({ head: null, shift: 0, bright: 0, auto: true }); // head null = automatic (guide 70–80%)
+const DEF_ADJ = () => ({ head: null, shift: 0, bright: 0, auto: true, enh: true, estr: 60 }); // head null = automatic (guide 70–80%)
 const settings = { preset: 'accepted', minKB: E.PRESETS.accepted.minKB, maxKB: E.PRESETS.accepted.maxKB };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v5') || '{}')); } catch {}
 const save = () => { try { localStorage.setItem('vpm-settings-v5', JSON.stringify(settings)); } catch {} };
@@ -77,7 +77,7 @@ async function pump() {
   } finally { queueRunning = false; $('busy').classList.remove('on'); }
 }
 
-const optFor = it => ({ preset: E.PRESETS[settings.preset], headPct: it.adj.head == null ? null : it.adj.head / 100, shiftY: it.adj.shift / 100, brightness: it.adj.bright, autoColor: it.adj.auto });
+const optFor = it => ({ preset: E.PRESETS[settings.preset], headPct: it.adj.head == null ? null : it.adj.head / 100, shiftY: it.adj.shift / 100, brightness: it.adj.bright, autoColor: it.adj.auto, enhance: it.adj.enh !== false, enhanceStrength: it.adj.estr ?? 60 });
 function compose(it) {
   const opt = optFor(it);
   if (it === cur) { const c = $('live'); if (c.width !== opt.preset.w || c.height !== opt.preset.h) { c.width = opt.preset.w; c.height = opt.preset.h; } opt.target = c; }
@@ -182,11 +182,15 @@ function syncControls() {
   $('shift').value = a.shift; $('shiftO').textContent = a.shift > 0 ? '+' + a.shift : a.shift;
   $('bright').value = a.bright; $('brightO').textContent = a.bright > 0 ? '+' + a.bright : a.bright;
   $('auto').checked = a.auto;
+  $('enh').checked = a.enh !== false; $('estr').value = a.estr ?? 60; $('estrO').textContent = a.enh === false ? 'off' : (a.estr ?? 60); $('estr').disabled = a.enh === false;
 }
 for (const [id, key] of [['head', 'head'], ['shift', 'shift'], ['bright', 'bright']]) {
   $(id).addEventListener('input', () => { if (!cur) return; cur.adj[key] = +$(id).value; syncControls(); rerenderCur(); });
 }
 $('auto').onchange = () => { if (!cur) return; cur.adj.auto = $('auto').checked; rerenderCur(); };
+$('enh').onchange = () => { if (!cur) return; cur.adj.enh = $('enh').checked; syncControls(); rerenderCur(); };
+$('estr').addEventListener('input', () => { $('estrO').textContent = $('estr').value; });
+$('estr').addEventListener('change', () => { if (!cur) return; cur.adj.estr = +$('estr').value; syncControls(); rerenderCur(); }); // heavier: apply on release
 $('resetBtn').onclick = () => { if (!cur) return; cur.adj = DEF_ADJ(); syncControls(); rerenderCur(); };
 
 // ---------- saving ----------

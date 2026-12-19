@@ -415,6 +415,102 @@ export async function analyze(source) {
   };
 }
 
+
+// ---------- studio enhance: evens face lighting, softens skin & grain, sharpens eyes / hair ----------
+// Works on the real photo only; nothing is redrawn. Cached per photo and strength.
+const EYE_L = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
+const EYE_R = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398];
+const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185];
+const BROW_L = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
+const BROW_R = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
+const NOSTRIL = [98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48, 64];
+
+function boxBlurF(src, W, H, r, out, tmp) {
+  // separable running-sum box filter on Float32Array
+  const n = 2 * r + 1;
+  for (let y = 0; y < H; y++) {
+    const o = y * W; let acc = 0;
+    for (let x = -r; x <= r; x++) acc += src[o + Math.min(W - 1, Math.max(0, x))];
+    for (let x = 0; x < W; x++) {
+      tmp[o + x] = acc / n;
+      acc += src[o + Math.min(W - 1, x + r + 1)] - src[o + Math.max(0, x - r)];
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let acc = 0;
+    for (let y = -r; y <= r; y++) acc += tmp[Math.min(H - 1, Math.max(0, y)) * W + x];
+    for (let y = 0; y < H; y++) {
+      out[y * W + x] = acc / n;
+      acc += tmp[Math.min(H - 1, y + r + 1) * W + x] - tmp[Math.max(0, y - r) * W + x];
+    }
+  }
+  return out;
+}
+
+function enhance(A, strength) {
+  const { W, H, px, alpha, mesh: m, geo, color } = A;
+  const N = W * H, k = strength / 100;
+  const out = new Uint8ClampedArray(px);
+  if (k <= 0) return out;
+
+  // 1) even lighting: lift the darker side of the face (fixes one-sided shadows)
+  const dark = Math.min(color.cheekL, color.cheekR), light = Math.max(color.cheekL, color.cheekR);
+  const ratio = clamp(light / Math.max(1, dark), 1, 1.45);
+  const dir = color.cheekL < color.cheekR ? -1 : 1; // which side is dark (image left = -1)
+  const lift = (ratio - 1) * (0.55 + 0.35 * k);
+  // 2) skin mask: skin colour inside the face / neck, minus eyes, brows, lips, nostrils
+  const mc = mk(W, H), mx = ctx2(mc);
+  mx.fillStyle = '#fff';
+  mx.beginPath(); mx.ellipse(geo.cx, (geo.forehead + geo.chin) / 2 + geo.faceH * 0.1, geo.faceW * 0.62, geo.faceH * 0.78, 0, 0, 2 * Math.PI); mx.fill();
+  mx.globalCompositeOperation = 'destination-out'; mx.lineJoin = 'round';
+  for (const [poly, wd] of [[EYE_L, 0.05], [EYE_R, 0.05], [LIPS, 0.02], [BROW_L, 0.035], [BROW_R, 0.035], [NOSTRIL, 0.01]]) {
+    mx.beginPath(); poly.forEach((p, i) => (i ? mx.lineTo(m[p][0], m[p][1]) : mx.moveTo(m[p][0], m[p][1]))); mx.closePath();
+    mx.lineWidth = geo.faceW * wd; mx.fill(); mx.stroke();
+  }
+  const mb = mk(W, H), mbx = ctx2(mb); mbx.filter = `blur(${Math.max(2, Math.round(geo.faceW / 60))}px)`; mbx.drawImage(mc, 0, 0);
+  const md = mbx.getImageData(0, 0, W, H).data;
+  const skinW = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = md[i * 4 + 3] / 255; if (a < 0.02 || alpha[i] < 150) continue;
+    const j = i * 4; const [cb, cr] = toCbCr(px[j], px[j + 1], px[j + 2]);
+    const dz = ((cb - color.mcb) / color.scb) ** 2 + ((cr - color.mcr) / color.scr) ** 2;
+    skinW[i] = a * clamp((16 - dz) / 8, 0, 1);
+  }
+  // 3) edge-preserving smoothing (guided filter) per channel, used on skin only
+  const r = Math.max(2, Math.round(geo.faceW * (0.012 + 0.01 * k)));
+  const eps = (6 + 14 * k) ** 2;
+  const I = new Float32Array(N), I2 = new Float32Array(N), mI = new Float32Array(N), mII = new Float32Array(N), tmp = new Float32Array(N);
+  const aA = new Float32Array(N), bB = new Float32Array(N), mA = new Float32Array(N), mB = new Float32Array(N);
+  const smooth = [new Uint8ClampedArray(N), new Uint8ClampedArray(N), new Uint8ClampedArray(N)];
+  for (let c = 0; c < 3; c++) {
+    for (let i = 0; i < N; i++) { const v = px[i * 4 + c]; I[i] = v; I2[i] = v * v; }
+    boxBlurF(I, W, H, r, mI, tmp); boxBlurF(I2, W, H, r, mII, tmp);
+    for (let i = 0; i < N; i++) { const va = mII[i] - mI[i] * mI[i]; const a = va / (va + eps); aA[i] = a; bB[i] = mI[i] - a * mI[i]; }
+    boxBlurF(aA, W, H, r, mA, tmp); boxBlurF(bB, W, H, r, mB, tmp);
+    for (let i = 0; i < N; i++) smooth[c][i] = mA[i] * I[i] + mB[i];
+  }
+  // 4) light sharpening for eyes, brows, hair and clothing (3x3 unsharp mask)
+  const amt = 0.35 + 0.45 * k;
+  const skinAmt = 0.55 + 0.35 * k;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, j = i * 4;
+    const sw = skinW[i] * skinAmt;
+    // lighting gain: ramps from the face centre towards the dark side
+    let g = 1;
+    if (lift > 0.005) { const t = ((x - geo.cx) / (geo.faceW * 0.5)) * dir; g = 1 + lift * clamp(t, 0, 1.2) * (alpha[i] / 255); }
+    for (let c = 0; c < 3; c++) {
+      let v = px[j + c];
+      if (sw > 0) v = v * (1 - sw) + smooth[c][i] * sw;
+      else if (x > 0 && y > 0 && x < W - 1 && y < H - 1 && alpha[i] > 128) {
+        const nb = (px[j - 4 + c] + px[j + 4 + c] + px[j - W * 4 + c] + px[j + W * 4 + c]) / 4;
+        v = v + amt * (v - nb);
+      }
+      out[j + c] = v * g;
+    }
+  }
+  return out;
+}
+
 // ---------- render (cheap, re-run when sliders move) ----------
 export function render(A, opt) {
   const { W, H, px, alpha, geo, color } = A;
@@ -432,18 +528,26 @@ export function render(A, opt) {
     const [r, g, b] = color.avg, avg = (r + g + b) / 3;
     gain = [avg / r, avg / g, avg / b].map(v => clamp(1 + (v - 1) * 0.5, 0.92, 1.1));
   }
-  const targetL = 162 + (opt.brightness || 0) * 2.2;
+  const targetL = (opt.enhance === false ? 162 : 172) + (opt.brightness || 0) * 2.2; // accepted photos: skin around 170
   const sL = lum(color.skinL * gain[0], color.skinL * gain[1], color.skinL * gain[2]) || 128;
   const gamma = opt.autoColor ? clamp(Math.log(targetL / 255) / Math.log(clamp(sL, 20, 250) / 255), 0.72, 1.35) : clamp(1 - (opt.brightness || 0) * 0.012, 0.6, 1.4);
-  const lut = [0, 1, 2].map(c => { const t = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) t[v] = 255 * Math.pow(clamp(v * gain[c], 0, 255) / 255, gamma); return t; });
+  const pop = opt.enhance === false ? 0 : 0.06 * ((opt.enhanceStrength ?? 60) / 60);
+  const lut = [0, 1, 2].map(c => { const t = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) { let u = Math.pow(clamp(v * gain[c], 0, 255) / 255, gamma); u = u + pop * Math.sin((u - 0.5) * Math.PI) * 0.5; t[v] = 255 * clamp(u, 0, 1); } return t; });
 
   // subject layer: rebuilt only when tone settings change; head size / position only redraw (instant)
-  const toneKey = gain.join() + '|' + gamma.toFixed(4);
+  const enhK = opt.enhance === false ? 0 : (opt.enhanceStrength ?? 60);
+  // studio warmth: accepted photos have rich, warm skin (chroma ~40); dull phone photos are greyer
+  const skinChroma = Math.hypot(color.mcb - 128, color.mcr - 128);
+  const satF = enhK ? 1 + (clamp(40 / Math.max(8, skinChroma), 1, 1.38) - 1) * Math.min(1, enhK / 60) : 1;
+  if (A._enhK !== enhK) { A._enh = enhK ? enhance(A, enhK) : null; A._enhK = enhK; A._toneKey = null; }
+  const src0 = A._enh || px;
+  const toneKey = gain.join() + '|' + gamma.toFixed(4) + '|' + enhK + '|' + satF.toFixed(3);
   let subj = A._subj;
   if (!subj || A._toneKey !== toneKey) {
   subj = A._subj || mk(W, H); const sc = ctx2(subj); const id = sc.createImageData(W, H); const d = id.data;
   for (let i = 0, j = 0; i < W * H; i++, j += 4) {
-    let r = lut[0][px[j]], g = lut[1][px[j + 1]], b = lut[2][px[j + 2]];
+    let r = lut[0][src0[j]], g = lut[1][src0[j + 1]], b = lut[2][src0[j + 2]];
+    if (satF !== 1) { const y = 0.299 * r + 0.587 * g + 0.114 * b; r = y + (r - y) * satF; g = y + (g - y) * satF; b = y + (b - y) * satF; }
     // un-mix the old background from soft hair edges so no grey halo remains
     const a = alpha[i] / 255;
     if (a > 0.15 && a < 0.95 && color.bgMed) {
@@ -556,6 +660,7 @@ export function checks(A, R, opt) {
   const rng = `${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}%`;
   if (hr >= P.hmin - 0.001 && hr <= P.hmax + 0.001) add('pass', `Head height ${Math.round(hr * 100)}% of photo${mm}`, `Top of hair to chin; this format allows ${rng}.`);
   else add('warn', `Head height ${Math.round(hr * 100)}% of photo${mm}`, `Outside ${rng} for this format. Move the Head height slider back into range.`);
+  if (opt.enhance !== false) add('pass', 'Studio enhance applied', 'Face lighting evened, skin and grain softened, eyes and hair sharpened. The face is not redrawn.');
   add('pass', 'Head centred, proportions kept', 'Scaled evenly, never stretched or squeezed.');
   if (c.skinL < 70) add('warn', 'Original photo was dark', 'Brightened automatically. Check the face looks natural; retake in better light if it looks grainy.');
   else if (c.skinL > 232) add('warn', 'Original photo was washed out', 'Toned down automatically, but lost detail cannot be recovered. Retake without flash if the face looks pale.');

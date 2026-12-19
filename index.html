@@ -33,7 +33,7 @@ button{cursor:pointer}
 <header class="top"><div class="wrap">
   <div><h1>Dubai visa photo maker</h1>
   <p>Drop a clear front photo. You get a white-background, 35 × 45 mm passport JPEG framed like your accepted photos, with a check of the things that get photos rejected.</p></div>
-  <span class="priv">Runs in your browser · photos are never uploaded · version <span id="ver">2026-12-19.8</span></span>
+  <span class="priv">Runs in your browser · photos are never uploaded · version <span id="ver">2026-12-19.9</span></span>
 </div></header>
 
 <style>
@@ -150,6 +150,9 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
       <p class="hint" id="headHint">Set automatically; drag to fine-tune.</p>
       <label>Move head up / down <output id="shiftO">0</output><input type="range" id="shift" min="-8" max="8" value="0"></label>
       <label>Brightness <output id="brightO">0</output><input type="range" id="bright" min="-20" max="20" value="0"></label>
+      <label class="row" style="display:flex">Studio enhance <input type="checkbox" id="enh" checked style="width:22px;height:22px"></label>
+      <label>Enhance strength <output id="estrO">60</output><input type="range" id="estr" min="0" max="100" step="10" value="60"></label>
+      <p class="hint">Evens face lighting, softens skin and grain, sharpens eyes and hair, warms the skin tone. The face is never redrawn.</p>
       <label class="row" style="display:flex">Auto colour &amp; exposure <input type="checkbox" id="auto" checked style="width:22px;height:22px"></label>
       <button class="btn" id="resetBtn">Reset adjustments</button>
     </div>
@@ -183,14 +186,14 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
       <li>Replaces the background with plain white, hair edges included</li>
       <li>Levels a tilted head by rotating the whole photo</li>
       <li>Frames the photo like your accepted 35 × 45 mm photos: head about 59% of the height, small space above the hair, wide shoulders showing, face centred</li>
-      <li>Corrects yellow / red colour casts and brightness for the whole photo, without retouching</li>
+      <li>Studio enhance: evens lighting on the face, softens skin and grain, sharpens eyes and hair, warms the skin tone</li>
       <li>Warns when clothing is white or too light to stand out from the background</li>
       <li>Saves a JPEG at the portal's pixel size, within your KB limits</li>
     </ul>
   </div>
   <div>
     <h2>What it will not do</h2>
-    <p>It never redraws the person: no new clothes, no changing the expression, opening eyes, turning the head or smoothing skin. The visa photo is matched against the passport, so a redrawn face puts the application at risk.</p>
+    <p>It never redraws the face: no changing the expression, opening eyes or turning the head. Where a tight crop leaves gaps, only the client's own clothing is extended. The visa photo is matched against the passport, so a redrawn face puts the application at risk.</p>
     <p>If a check says <b>retake</b>, ask the client for a new photo.</p>
   </div>
   <div>
@@ -206,7 +209,7 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 </div></section>
 
 <script src="jszip.min.js"></script>
-<script>window.__VER="2026-12-19.8"</script>
-<script type="module" src="app.js?v=2026-12-19.8"></script>
+<script>window.__VER="2026-12-19.9"</script>
+<script type="module" src="app.js?v=2026-12-19.9"></script>
 </body>
 </html>
