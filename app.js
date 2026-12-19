@@ -3,14 +3,14 @@ import * as E from './engine.js';
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
 let cur = null, view = 'after', ready = false, dl = null, queueRunning = false;
-const DEF_ADJ = () => ({ head: 100, shift: 0, bright: 0, auto: true });
-const settings = { preset: 'dubai', minKB: E.PRESETS.dubai.minKB, maxKB: E.PRESETS.dubai.maxKB };
-try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings') || '{}')); } catch {}
-const save = () => { try { localStorage.setItem('vpm-settings', JSON.stringify(settings)); } catch {} };
+const DEF_ADJ = () => ({ head: null, shift: 0, bright: 0, auto: true }); // head null = automatic (guide 70–80%)
+const settings = { preset: 'icao', minKB: E.PRESETS.icao.minKB, maxKB: E.PRESETS.icao.maxKB };
+try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v2') || '{}')); } catch {}
+const save = () => { try { localStorage.setItem('vpm-settings-v2', JSON.stringify(settings)); } catch {} };
 
 // ---------- presets ----------
 $('preset').innerHTML = Object.entries(E.PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('');
-if (!E.PRESETS[settings.preset]) settings.preset = 'dubai';
+if (!E.PRESETS[settings.preset]) { settings.preset = 'icao'; settings.minKB = E.PRESETS.icao.minKB; settings.maxKB = E.PRESETS.icao.maxKB; }
 $('preset').value = settings.preset; $('minKB').value = settings.minKB; $('maxKB').value = settings.maxKB;
 $('preset').onchange = () => {
   settings.preset = $('preset').value; const p = E.PRESETS[settings.preset];
@@ -77,7 +77,7 @@ async function pump() {
   } finally { queueRunning = false; $('busy').classList.remove('on'); }
 }
 
-const optFor = it => ({ preset: E.PRESETS[settings.preset], headScale: it.adj.head / 100, shiftY: it.adj.shift / 100, brightness: it.adj.bright, autoColor: it.adj.auto });
+const optFor = it => ({ preset: E.PRESETS[settings.preset], headPct: it.adj.head == null ? null : it.adj.head / 100, shiftY: it.adj.shift / 100, brightness: it.adj.bright, autoColor: it.adj.auto });
 function compose(it) {
   const opt = optFor(it);
   if (it === cur) { const c = $('live'); if (c.width !== opt.preset.w || c.height !== opt.preset.h) { c.width = opt.preset.w; c.height = opt.preset.h; } opt.target = c; }
@@ -175,7 +175,9 @@ function drawChecks(it) {
 // ---------- adjustments (per photo) ----------
 function syncControls() {
   const a = cur?.adj || DEF_ADJ();
-  $('head').value = a.head; $('headO').textContent = a.head + '%';
+  const hr = a.head != null ? a.head : cur?.R ? Math.round(cur.R.meta.headRatio * 100) : 74;
+  const P = E.PRESETS[settings.preset];
+  $('head').value = hr; $('headO').textContent = `${hr}%${P.mmH ? ' · ' + (hr / 100 * P.mmH).toFixed(1) + ' mm' : ''}${a.head == null ? ' · auto' : ''}${hr < 70 || hr > 80 ? ' · outside 70–80%' : ''}`;
   $('shift').value = a.shift; $('shiftO').textContent = a.shift > 0 ? '+' + a.shift : a.shift;
   $('bright').value = a.bright; $('brightO').textContent = a.bright > 0 ? '+' + a.bright : a.bright;
   $('auto').checked = a.auto;

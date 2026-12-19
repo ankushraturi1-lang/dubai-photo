@@ -5,12 +5,14 @@ import { Human } from './human.esm.js';
 const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
 
 export const PRESETS = {
-  dubai: { label: 'Dubai / UAE online – 1016 × 1300 px', w: 1016, h: 1300, minKB: 500, maxKB: 990, head: 0.55, top: 0.05 },
-  gdrfa: { label: 'GDRFA upload – 1016 × 1300 px, 200–600 KB', w: 1016, h: 1300, minKB: 200, maxKB: 600, head: 0.55, top: 0.05 },
-  uaeIcao: { label: 'UAE 43 × 55 mm, ICAO head size – 600 dpi', w: 1016, h: 1300, minKB: 200, maxKB: 990, head: 0.72, top: 0.08 },
-  icao2x2: { label: 'ICAO 51 × 51 mm (2 × 2 in) – 600 × 600 px', w: 600, h: 600, minKB: 50, maxKB: 990, head: 0.72, top: 0.10 },
-  p3545: { label: '35 × 45 mm – 413 × 531 px', w: 413, h: 531, minKB: 30, maxKB: 990, head: 0.74, top: 0.08 },
+  icao: { label: 'ICAO 51 × 51 mm (2 × 2 in) – 1200 × 1200 px', w: 1200, h: 1200, minKB: 200, maxKB: 990, head: 0.74, top: 0.09, mmH: 51 },
+  dubai: { label: 'Dubai / UAE 43 × 55 mm – 1016 × 1300 px', w: 1016, h: 1300, minKB: 500, maxKB: 990, head: 0.74, top: 0.08, mmH: 55 },
+  gdrfa: { label: 'GDRFA upload – 1016 × 1300 px, 200–600 KB', w: 1016, h: 1300, minKB: 200, maxKB: 600, head: 0.74, top: 0.08, mmH: 55 },
+  icao600: { label: 'ICAO 51 × 51 mm, small file – 600 × 600 px', w: 600, h: 600, minKB: 50, maxKB: 990, head: 0.74, top: 0.09, mmH: 51 },
+  p3545: { label: '35 × 45 mm – 413 × 531 px', w: 413, h: 531, minKB: 30, maxKB: 990, head: 0.74, top: 0.08, mmH: 45 },
 };
+// Leverage Visas guide (ICAO): top of hair to bottom of chin = 70-80% of the photo height
+export const HEAD_MIN = 0.70, HEAD_MAX = 0.80;
 
 
 let human = null;
@@ -274,6 +276,9 @@ export async function analyze(source) {
   const bg = [];
   for (let y = 0; y < chin[1]; y += 3) for (let x = 0; x < W; x += 3) { const i = y * W + x; if (alpha[i] < 10 && alpha[i] !== undefined) { const j = i * 4; if (px[j + 3] > 0) bg.push([px[j], px[j + 1], px[j + 2]]); } }
   const bgMed = bg.length > 50 ? [0, 1, 2].map(c => median(bg.map(p => p[c]))) : null;
+  const avgAll = [0, 0, 0]; let nAll = 0;
+  for (let i = 0; i < W * H; i += 13) { const j = i * 4; avgAll[0] += px[j]; avgAll[1] += px[j + 1]; avgAll[2] += px[j + 2]; nAll++; }
+  const avg = avgAll.map(v => v / Math.max(1, nAll));
 
   // matte refinement: on a plain wall, anything near the person that clearly differs from the wall is solid
   // (fixes see-through turbans, dark hair buns, dark clothes against light walls)
@@ -360,7 +365,7 @@ export async function analyze(source) {
   return {
     ok: true, px, alpha, W, H, mesh: m, faceCount,
     geo: { crown, chin: chin[1], forehead: forehead[1], cx, faceW, faceH, eyeY: (m[33][1] + m[263][1]) / 2, crownFromMatte, crownCut, bottomRoom },
-    color: { clothL, mcb, mcr, scb, scr, skinL, cheekL, cheekR, hair, bgMed },
+    color: { avg, clothL, mcb, mcr, scb, scr, skinL, cheekL, cheekR, hair, bgMed },
     pose: { roll: roll * 180 / Math.PI, yaw, pitch, turn, eyeOpen, mouthGap, emo, sharp, srcFaceH: faceH / k0 },
   };
 }
@@ -376,6 +381,11 @@ export function render(A, opt) {
   if (opt.autoColor && color.bgMed) {
     const [r, g, b] = color.bgMed; const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
     if (mx > 60 && (mx - mn) / mx < 0.18) { const avg = (r + g + b) / 3; gain = [avg / r, avg / g, avg / b].map(v => clamp(1 + (v - 1) * 0.7, 0.88, 1.15)); }
+  }
+  if (opt.autoColor && gain.every(v => v === 1) && color.avg) {
+    // coloured wall: fall back to a gentle grey-world balance (removes yellow / red casts)
+    const [r, g, b] = color.avg, avg = (r + g + b) / 3;
+    gain = [avg / r, avg / g, avg / b].map(v => clamp(1 + (v - 1) * 0.5, 0.92, 1.1));
   }
   const targetL = 162 + (opt.brightness || 0) * 2.2;
   const sL = lum(color.skinL * gain[0], color.skinL * gain[1], color.skinL * gain[2]) || 128;
@@ -408,9 +418,12 @@ export function render(A, opt) {
   // if the original stops close below the chin, enlarge the head (up to the ICAO 74%) instead of inventing body
   const bodyPx = H - geo.chin;
   const needHead = (1 - P.top) / (1 + bodyPx / headPx);
-  const baseHead = Math.min(Math.max(P.head, needHead), Math.max(P.head, 0.74));
-  const s = (baseHead * (opt.headScale || 1) * outH) / headPx;
-  const crownOut = P.top * outH + (opt.shiftY || 0) * outH;
+  const auto = clamp(Math.max(P.head, needHead), HEAD_MIN, HEAD_MAX);
+  const headRatio = opt.headPct != null ? clamp(opt.headPct, 0.6, 0.86) : auto;
+  const s = (headRatio * outH) / headPx;
+  // keep the gap above the head the same share of what is left, so a bigger head does not push the chin off
+  const topFrac = clamp(P.top * (1 - headRatio) / (1 - P.head) + (opt.shiftY || 0), 0.015, 1 - headRatio - 0.02);
+  const crownOut = topFrac * outH;
   const tx = outW / 2 - geo.cx * s;
   const ty = crownOut - geo.crown * s;
 
@@ -432,13 +445,23 @@ export function render(A, opt) {
     extended = (outH - srcBottomOut) / outH > 0.015;
   }
   const headTopOut = ty + geo.crown * s;
-  return { canvas: out, meta: { headRatio: baseHead * (opt.headScale || 1), scale: s, extended, headTopOut, chinOut: ty + geo.chin * s, upscaled: s > 1.6, gamma, gain } };
+  return { canvas: out, meta: { headRatio, autoHead: auto, scale: s, extended, headTopOut, chinOut: ty + geo.chin * s, upscaled: s > 1.6, gamma, gain } };
 }
 
 // ---------- checks ----------
 export function checks(A, R, opt) {
   const p = A.pose, g = A.geo, c = A.color, list = [];
   const add = (level, title, detail) => list.push({ level, title, detail });
+  const P = opt.preset, hr = R.meta.headRatio;
+  const mm = P.mmH ? ` (${(hr * P.mmH).toFixed(1)} mm of ${P.mmH} mm)` : '';
+  if (hr >= HEAD_MIN - 0.001 && hr <= HEAD_MAX + 0.001) add('pass', `Head height ${Math.round(hr * 100)}% of photo${mm}`, 'Guide: top of hair to chin 70–80%.');
+  else add('warn', `Head height ${Math.round(hr * 100)}% of photo${mm}`, 'Outside the guide’s 70–80%. Move the Head height slider back into range.');
+  add('pass', 'Head centred, proportions kept', 'Scaled evenly, never stretched or squeezed.');
+  if (c.skinL < 70) add('warn', 'Original photo was dark', 'Brightened automatically. Check the face looks natural; retake in better light if it looks grainy.');
+  else if (c.skinL > 232) add('warn', 'Original photo was washed out', 'Toned down automatically, but lost detail cannot be recovered. Retake without flash if the face looks pale.');
+  else add('pass', 'Brightness and contrast natural', '');
+  const gn = R.meta.gain || [1, 1, 1];
+  if (Math.max(...gn.map(v => Math.abs(v - 1))) > 0.03) add('pass', 'Colour cast corrected', 'Yellow / red tint from the lighting was neutralised.');
   if (A.faceCount > 1) add('warn', 'More than one face found', 'Only the largest face was used. The photo must show the applicant alone.');
   const yawBad = Math.max(Math.abs(p.yaw), Math.abs(Math.log(p.turn)) * 40);
   if (yawBad > 14) add('fail', 'Head turned to one side', 'Retake facing the camera straight. This cannot be fixed without changing the face.');
