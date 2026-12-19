@@ -1,4 +1,4 @@
-import * as E from './engine.js?v=2026-12-19.9';
+import * as E from './engine.js?v=2026-12-19.10';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}

@@ -416,6 +416,29 @@ export async function analyze(source) {
 }
 
 
+
+// ---------- colour helpers (sRGB <-> CIE Lab, D65) ----------
+const S2L = new Float32Array(256);
+for (let i = 0; i < 256; i++) { const c = i / 255; S2L[i] = c > 0.04045 ? ((c + 0.055) / 1.055) ** 2.4 : c / 12.92; }
+const L2S = new Uint8ClampedArray(4097);
+for (let i = 0; i <= 4096; i++) { const c = i / 4096; L2S[i] = Math.round(255 * (c > 0.0031308 ? 1.055 * c ** (1 / 2.4) - 0.055 : 12.92 * c)); }
+const fLab = t => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+const fInv = t => (t > 0.206893 ? t * t * t : (t - 16 / 116) / 7.787);
+function rgb2lab(r, g, b, out) {
+  const R = S2L[r], G = S2L[g], B = S2L[b];
+  const x = fLab((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), y = fLab(0.2126 * R + 0.7152 * G + 0.0722 * B), z = fLab((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  out[0] = 116 * y - 16; out[1] = 500 * (x - y); out[2] = 200 * (y - z); return out;
+}
+function lab2rgb(L, a, b, out) {
+  const fy = (L + 16) / 116, fx = fy + a / 500, fz = fy - b / 200;
+  const X = fInv(fx) * 0.95047, Y = fInv(fy), Z = fInv(fz) * 1.08883;
+  const R = 3.2406 * X - 1.5372 * Y - 0.4986 * Z, G = -0.9689 * X + 1.8758 * Y + 0.0415 * Z, B = 0.0557 * X - 0.204 * Y + 1.057 * Z;
+  const q = v => L2S[Math.max(0, Math.min(4096, Math.round(v * 4096)))];
+  out[0] = q(R); out[1] = q(G); out[2] = q(B); return out;
+}
+// skin tone of the accepted Leverage Visas photos (average of 4 accepted photos, CIE Lab)
+export const ACCEPTED_SKIN = { L: 73, a: 20.2, b: 22.8 };
+
 // ---------- studio enhance: evens face lighting, softens skin & grain, sharpens eyes / hair ----------
 // Works on the real photo only; nothing is redrawn. Cached per photo and strength.
 const EYE_L = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
@@ -508,6 +531,18 @@ function enhance(A, strength) {
       out[j + c] = v * g;
     }
   }
+  // 5) clarity: local contrast so eyes, brows and lips have the crisp studio depth of the accepted photos
+  const cl = 0.25 + 0.35 * k;
+  if (cl > 0) {
+    const Y = new Float32Array(N), Yb = new Float32Array(N);
+    for (let i = 0; i < N; i++) { const j = i * 4; Y[i] = 0.299 * out[j] + 0.587 * out[j + 1] + 0.114 * out[j + 2]; }
+    boxBlurF(Y, W, H, Math.max(4, Math.round(geo.faceW * 0.05)), Yb, tmp);
+    for (let i = 0; i < N; i++) {
+      if (alpha[i] < 100) continue;
+      const dlt = cl * (Y[i] - Yb[i]), j = i * 4;
+      out[j] += dlt; out[j + 1] += dlt; out[j + 2] += dlt;
+    }
+  }
   return out;
 }
 
@@ -530,8 +565,9 @@ export function render(A, opt) {
   }
   const targetL = (opt.enhance === false ? 162 : 172) + (opt.brightness || 0) * 2.2; // accepted photos: skin around 170
   const sL = lum(color.skinL * gain[0], color.skinL * gain[1], color.skinL * gain[2]) || 128;
-  const gamma = opt.autoColor ? clamp(Math.log(targetL / 255) / Math.log(clamp(sL, 20, 250) / 255), 0.72, 1.35) : clamp(1 - (opt.brightness || 0) * 0.012, 0.6, 1.4);
-  const pop = opt.enhance === false ? 0 : 0.06 * ((opt.enhanceStrength ?? 60) / 60);
+  const gamma = (opt.enhance !== false && (opt.enhanceStrength ?? 60) > 0) ? 1 : opt.autoColor ? clamp(Math.log(targetL / 255) / Math.log(clamp(sL, 20, 250) / 255), 0.72, 1.35) : clamp(1 - (opt.brightness || 0) * 0.012, 0.6, 1.4);
+  const pop = opt.enhance === false ? 0 : 0.04 * ((opt.enhanceStrength ?? 60) / 60);
+  const match = opt.enhance === false ? 0 : Math.min(1, (opt.enhanceStrength ?? 60) / 60);
   const lut = [0, 1, 2].map(c => { const t = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) { let u = Math.pow(clamp(v * gain[c], 0, 255) / 255, gamma); u = u + pop * Math.sin((u - 0.5) * Math.PI) * 0.5; t[v] = 255 * clamp(u, 0, 1); } return t; });
 
   // subject layer: rebuilt only when tone settings change; head size / position only redraw (instant)
@@ -541,13 +577,47 @@ export function render(A, opt) {
   const satF = enhK ? 1 + (clamp(40 / Math.max(8, skinChroma), 1, 1.38) - 1) * Math.min(1, enhK / 60) : 1;
   if (A._enhK !== enhK) { A._enh = enhK ? enhance(A, enhK) : null; A._enhK = enhK; A._toneKey = null; }
   const src0 = A._enh || px;
-  const toneKey = gain.join() + '|' + gamma.toFixed(4) + '|' + enhK + '|' + satF.toFixed(3);
+  const toneKey = gain.join() + '|' + gamma.toFixed(4) + '|' + enhK + '|' + satF.toFixed(3) + '|' + match + '|' + (opt.brightness || 0);
   let subj = A._subj;
   if (!subj || A._toneKey !== toneKey) {
   subj = A._subj || mk(W, H); const sc = ctx2(subj); const id = sc.createImageData(W, H); const d = id.data;
+  // match to the accepted photos: measure this photo's skin (after enhance + white balance) in Lab
+  let gL = 1, dA = 0, dB = 0;
+  const fcy = (geo.forehead + geo.chin) / 2 + geo.faceH * 0.15;
+  const lab = [0, 0, 0], rgbO = [0, 0, 0];
+  if (match > 0) {
+    let sl = 0, sa = 0, sb = 0, n = 0;
+    for (const p of [50, 280, 101, 330, 205, 425, 151, 9]) {
+      const q = A.mesh[p], rr = Math.max(2, Math.round(geo.faceW * 0.025));
+      for (let y = Math.round(q[1] - rr); y <= q[1] + rr; y += 2) for (let x = Math.round(q[0] - rr); x <= q[0] + rr; x += 2) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const j = (y * W + x) * 4; rgb2lab(lut[0][src0[j]], lut[1][src0[j + 1]], lut[2][src0[j + 2]], lab);
+        sl += lab[0]; sa += lab[1]; sb += lab[2]; n++;
+      }
+    }
+    if (n) {
+      sl /= n; sa /= n; sb /= n;
+      const tL = ACCEPTED_SKIN.L + (opt.brightness || 0) * 0.5;
+      const want = sl + (tL - sl) * match;
+      gL = clamp(Math.log(want / 100) / Math.log(clamp(sl, 5, 98) / 100), 0.45, 1.6); // power curve: blacks stay black, whites stay white
+      dA = clamp((ACCEPTED_SKIN.a - sa) * match, -14, 14);
+      dB = clamp((ACCEPTED_SKIN.b - sb) * match, -16, 16);
+    }
+  }
   for (let i = 0, j = 0; i < W * H; i++, j += 4) {
     let r = lut[0][src0[j]], g = lut[1][src0[j + 1]], b = lut[2][src0[j + 2]];
-    if (satF !== 1) { const y = 0.299 * r + 0.587 * g + 0.114 * b; r = y + (r - y) * satF; g = y + (g - y) * satF; b = y + (b - y) * satF; }
+    if (match > 0 && alpha[i] > 8) {
+      rgb2lab(r, g, b, lab);
+      // colour shift strongest on skin, light elsewhere so clothes keep their colour
+      // smooth face-and-neck area gets the full match; clothes keep their colour; dark hair is not tinted
+      const xx = i % W, yy = (i / W) | 0;
+      const ex = (xx - geo.cx) / (geo.faceW * 0.78), ey = (yy - fcy) / (geo.faceH * 1.0);
+      const fm = clamp((1.35 - (ex * ex + ey * ey)) / 0.6, 0, 1);
+      const L0 = clamp(lab[0], 0, 100);
+      const wL = 0.2 + 0.8 * fm, wAB = (0.04 + 0.96 * fm) * clamp((L0 - 18) / 22, 0, 1);
+      const Ln = L0 + (100 * Math.pow(L0 / 100, gL) - L0) * wL;
+      lab2rgb(Ln, lab[1] + dA * wAB, lab[2] + dB * wAB, rgbO); r = rgbO[0]; g = rgbO[1]; b = rgbO[2];
+    } else if (satF !== 1) { const y = 0.299 * r + 0.587 * g + 0.114 * b; r = y + (r - y) * satF; g = y + (g - y) * satF; b = y + (b - y) * satF; }
     // un-mix the old background from soft hair edges so no grey halo remains
     const a = alpha[i] / 255;
     if (a > 0.15 && a < 0.95 && color.bgMed) {
@@ -660,7 +730,7 @@ export function checks(A, R, opt) {
   const rng = `${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}%`;
   if (hr >= P.hmin - 0.001 && hr <= P.hmax + 0.001) add('pass', `Head height ${Math.round(hr * 100)}% of photo${mm}`, `Top of hair to chin; this format allows ${rng}.`);
   else add('warn', `Head height ${Math.round(hr * 100)}% of photo${mm}`, `Outside ${rng} for this format. Move the Head height slider back into range.`);
-  if (opt.enhance !== false) add('pass', 'Studio enhance applied', 'Face lighting evened, skin and grain softened, eyes and hair sharpened. The face is not redrawn.');
+  if (opt.enhance !== false) add('pass', 'Matched to your accepted photos', 'Skin brightness and tone set to the accepted photos’ values; lighting evened, skin and grain softened, eyes and hair sharpened. The face is not redrawn.');
   add('pass', 'Head centred, proportions kept', 'Scaled evenly, never stretched or squeezed.');
   if (c.skinL < 70) add('warn', 'Original photo was dark', 'Brightened automatically. Check the face looks natural; retake in better light if it looks grainy.');
   else if (c.skinL > 232) add('warn', 'Original photo was washed out', 'Toned down automatically, but lost detail cannot be recovered. Retake without flash if the face looks pale.');
