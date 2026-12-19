@@ -1,4 +1,4 @@
-import * as E from './engine.js';
+import * as E from './engine.js?v=2026-12-19.7';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
@@ -208,3 +208,17 @@ $('zipBtn').onclick = async () => {
 };
 
 drawList(); show();
+
+// self-update: if a newer version is live, reload once to fetch it (bypasses stale browser caches)
+(async () => {
+  try {
+    if (location.protocol === 'file:' || !window.__VER) return;
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const { version } = await r.json();
+    if (version && version !== window.__VER && sessionStorage.getItem('vpm-reloaded') !== version) {
+      sessionStorage.setItem('vpm-reloaded', version);
+      location.replace(location.pathname + '?v=' + encodeURIComponent(version));
+    }
+  } catch {}
+})();
