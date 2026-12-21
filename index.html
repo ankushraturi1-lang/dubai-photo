@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dubai visa photo maker</title>
+<title>Leverage Visas | Dubai Photo Studio</title>
 <meta name="claude:search" content="A browser tool that turns an ordinary front-facing photo into a Dubai / UAE visa photo: plain white background, ICAO head size and position, straightened, and a JPEG sized for the portal. Drop one or many photos, review the automatic checks, adjust, and save. Similar to a passport photo maker or ID photo editor. Photos are processed on the device and never uploaded.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -20,20 +20,21 @@ button{cursor:pointer}
 .wrap{max-width:1240px;margin:0 auto;padding:0 20px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
+
 </head>
 <body>
 
 <style>
-.top{background:var(--green);color:#fff}
+.top{background:#122b39;color:#fff}
 .top .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:end;justify-content:space-between;padding-block:22px 20px}
 .top h1{font-size:clamp(30px,4.4vw,46px)}
 .top p{margin:6px 0 0;max-width:62ch;color:#eafff4}
 .top .priv{font-size:14px;background:rgba(0,0,0,.16);padding:6px 12px;border-radius:99px;white-space:nowrap}
 </style>
 <header class="top"><div class="wrap">
-  <div><h1>Dubai visa photo maker</h1>
-  <p>Drop a clear front photo. You get a white-background, 35 × 45 mm passport JPEG framed like your accepted photos, with a check of the things that get photos rejected.</p></div>
-  <span class="priv">Runs in your browser · photos are never uploaded · version <span id="ver">2026-12-19.11</span></span>
+  <div><div class="brand">LEVERAGE VISAS</div><h1>Dubai Photo Studio</h1>
+  <p>Edit applicants’ photos using your accepted-sample profile. Review framing, quality and technical checks before submission.</p></div>
+  <span class="priv">Local processing · private photos · version <span id="ver">2026-12-21.2</span></span>
 </div></header>
 
 <style>
@@ -68,14 +69,14 @@ button{cursor:pointer}
     </label>
     <ul class="list" id="list"></ul>
     <div class="qa">
-      <button class="btn" id="zipBtn" disabled>Download all (.zip)</button>
+      <button class="btn" id="zipBtn" disabled>Download reviewed batch (.zip)</button>
       <button class="btn" id="clearBtn" disabled>Clear list</button>
     </div>
   </aside>
 
 <style>
 .stage{display:flex;flex-direction:column;gap:12px}
-.frame{position:relative;background:repeating-conic-gradient(var(--card) 0 25%,var(--bg) 0 50%) 0 0/22px 22px;border:1px solid var(--line);border-radius:16px;display:grid;place-items:center;min-height:min(78vh,640px);padding:18px;overflow:hidden}
+.frame{position:relative;background:repeating-conic-gradient(var(--card) 0 25%,var(--bg) 0 50%) 0 0/22px 22px;border:1px solid var(--line);border-radius:16px;display:grid;place-items:center;min-height:min(73vh,620px);padding:18px;overflow:hidden}
 .shot{position:relative;max-height:min(72vh,600px);max-width:100%;aspect-ratio:var(--ar,1016/1300);box-shadow:0 8px 30px rgba(0,0,0,.18)}
 .shot img,.shot canvas{display:block;width:100%;height:100%;object-fit:contain;background:#fff}
 .guide{position:absolute;inset:0;pointer-events:none}
@@ -102,14 +103,14 @@ button{cursor:pointer}
         <button id="vBefore" aria-pressed="false">Original</button>
       </div>
       <label style="display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;min-height:40px"><input type="checkbox" id="guides" checked style="width:18px;height:18px"> Guides</label>
-      <span class="meta"><span id="meta"></span><span id="engineTag"></span></span>
+      <button class="btn go" id="quickDL" disabled>Download JPG</button><span class="meta"><span id="meta"></span><span id="engineTag"></span></span>
     </div>
     <div class="frame" id="frame">
       <div class="empty" id="empty">
-        <h2>No photo yet</h2>
+        <h2>Add your first photo</h2>
         <p>Add a client photo on the left. A phone photo against any plain wall works best: face the camera, eyes open, mouth closed, shoulders in frame.</p>
         <div class="bar" style="margin-inline:auto"><i id="loadBar"></i></div>
-        <small id="loadTxt">Loading face models…</small>
+        <small id="loadTxt">Loading face and background models…</small>
       </div>
       <div class="shot" id="shot" hidden>
         <img id="outImg" alt="Processed visa photo"><canvas id="live" hidden></canvas>
@@ -150,30 +151,32 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 #redrawBox a{text-decoration:none}
 #redrawPrompt{white-space:pre-wrap;font-size:13px;background:var(--card);border-radius:8px;padding:8px;margin:0}
 </style>
-    <div class="box ctl" id="redrawBox">
-      <h3>Redraw with AI (free)</h3>
-      <p class="hint" id="redrawWhy">Only needed for poor photos the tool cannot fix.</p>
-      <div class="row2">
-        <a class="btn" data-redraw href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a>
-        <a class="btn" data-redraw href="https://gemini.google.com/app" target="_blank" rel="noopener">Open Gemini</a>
-      </div>
-      <p class="hint" id="redrawMsg">Copies your team's prompt and opens the AI in a new tab. Drop the AI's result back here to finish it.</p>
-      <pre id="redrawPrompt" hidden></pre>
+    <div class="box ctl" id="reviewBox">
+      <h3>Manual review</h3>
+      <p class="hint" id="reviewWhy">Check the final photo at full size. If the source has missing hair, face, or shoulders, request a fresh photo.</p>
+      <label class="row" style="display:flex">Show original background <input type="checkbox" id="keepBg"></label>
+      <label>Background edge brush <select id="brushMode"><option value="off">Off</option><option value="erase">Erase to white</option><option value="restore">Restore source pixels</option></select></label>
+      <label>Brush size <output id="brushO">18 px</output><input type="range" id="brushSize" min="5" max="75" value="18"></label>
+      <button class="btn" id="resetMask" disabled>Reset background brush</button>
+      <p class="hint">Use the brush on the Result preview to repair hair and shoulder edges. Restore only captured pixels, never invented details.</p>
     </div>
     <div class="box ctl">
       <h3>Adjust</h3>
-      <label>Head height (top of hair to chin) <output id="headO">60%</output><input type="range" id="head" min="45" max="82" value="60"></label>
+      <label>Head height (top of hair to chin) <output id="headO">67%</output><input type="range" id="head" min="45" max="82" value="60"></label>
       <p class="hint" id="headHint">Set automatically; drag to fine-tune.</p>
       <label>Move head up / down <output id="shiftO">0</output><input type="range" id="shift" min="-8" max="8" value="0"></label>
+      <label>Move left / right <output id="sideO">0</output><input type="range" id="sideShift" min="-12" max="12" value="0"></label>
       <label>Brightness <output id="brightO">0</output><input type="range" id="bright" min="-20" max="20" value="0"></label>
-      <label class="row" style="display:flex">Studio enhance <input type="checkbox" id="enh" checked style="width:22px;height:22px"></label>
-      <label>Enhance strength <output id="estrO">60</output><input type="range" id="estr" min="0" max="100" step="10" value="60"></label>
-      <p class="hint">Evens face lighting, softens skin and grain, sharpens eyes and hair, warms the skin tone. The face is never redrawn.</p>
+      <label>Contrast <output id="contrastO">0</output><input type="range" id="contrast" min="-25" max="25" value="0"></label>
+      <label>Warmth <output id="warmthO">0</output><input type="range" id="warmth" min="-25" max="25" value="0"></label>
+      <label class="row" style="display:flex">Detail enhancement <input type="checkbox" id="enh" checked style="width:22px;height:22px"></label>
+      <label>Enhance strength <output id="estrO">35</output><input type="range" id="estr" min="0" max="100" step="5" value="35"></label>
+      <p class="hint">Mild sharpening and uneven-light correction. Preserves the original skin texture and features.</p>
       <label class="row" style="display:flex">Auto colour &amp; exposure <input type="checkbox" id="auto" checked style="width:22px;height:22px"></label>
-      <button class="btn" id="resetBtn">Reset adjustments</button>
+      <button class="btn" id="resetBtn">Auto frame / reset adjustments</button>
     </div>
     <div class="box ctl">
-      <h3>Output</h3>
+      <h3>JPEG export</h3><p class="hint">Default: 1165 × 1350 px, 500–1000 KB, 300 DPI (JFIF). Reference presets are based on your samples, not official approval rules.</p>
       <label>Format <select id="preset"></select></label>
       <div class="kb">
         <label>Min KB <input type="number" id="minKB" min="0" max="5000" step="10"></label>
@@ -197,36 +200,32 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 </style>
 <section class="rules"><div class="wrap">
   <div>
-    <h2>What the tool does</h2>
-    <ul>
-      <li>Replaces the background with plain white, hair edges included</li>
-      <li>Levels a tilted head by rotating the whole photo</li>
-      <li>Frames the photo like your accepted 35 × 45 mm photos: head about 59% of the height, small space above the hair, wide shoulders showing, face centred</li>
-      <li>Studio enhance: evens lighting on the face, softens skin and grain, sharpens eyes and hair, matches skin tone to your accepted photos</li>
-      <li>Free AI sharpening: small or blurry photos are upscaled automatically with a built-in AI model</li>
-      <li>Warns when clothing is white or too light to stand out from the background</li>
-      <li>Saves a JPEG at the portal's pixel size, within your KB limits</li>
-    </ul>
+    <h2>Accepted-sample profile</h2>
+    <p>Target a centred face, roughly 61–75% head height and modest headroom, with a white background and both shoulders in view. These ranges are working targets based on the provided examples, not official specifications.</p>
   </div>
   <div>
-    <h2>What it will not do</h2>
-    <p>It never redraws the face: no changing the expression, opening eyes or turning the head. Where a tight crop leaves gaps, only the client's own clothing is extended. The visa photo is matched against the passport, so a redrawn face puts the application at risk.</p>
-    <p>If a check says <b>retake</b>, ask the client for a new photo.</p>
+    <h2>What the editor does</h2>
+    <p>Browser-based face detection, background matting, eye-level correction, crop, exposure, colour and sharpness adjustments, with cleaned JPEG export. Photos are processed locally and are not uploaded.</p>
   </div>
   <div>
-    <h2>Taking the photo</h2>
-    <ul>
-      <li>Face the camera, eyes open, mouth closed, no smile</li>
-      <li>Even light from the front, no shadow on one side of the face</li>
-      <li>Head and shoulders in frame, with space above the head</li>
-      <li>No dark or tinted glasses and no glare; religious head coverings only, face fully visible</li>
-      <li>Send the original file. WhatsApp compresses photos, so use “Document” mode</li>
-    </ul>
+    <h2>When to retake</h2>
+    <p>Ask for an original camera file with the full head, shoulders and upper chest visible. Do not submit a reconstructed face, invented shoulders, or an image with blurred or obscured details. Checks are advisory and do not guarantee visa approval.</p>
   </div>
 </div></section>
 
+<style>
+:root{--green:#009f8d;--bg:light-dark(#f4f7f8,#0c141b);--card:light-dark(#fff,#15232c);--ink:light-dark(#152b38,#edf7f7);--line:light-dark(#d6e2e4,#31434d);--mute:light-dark(#57717c,#a7bbc3);--mist:light-dark(#e7f5f2,#12292c)}
+.brand{font-size:12px;font-weight:700;letter-spacing:.18em;color:#72d7cc;margin-bottom:8px}
+.top p{font-size:14px}.top h1{font-size:clamp(30px,4vw,42px)}
+.wrap{max-width:1440px}.work{gap:18px;grid-template-columns:235px minmax(0,1fr) 370px}
+.side .box{background:var(--card);box-shadow:0 3px 12px #0a2e3810}.frame{background:#dce6e8}.drop{background:var(--card);border-color:#91b9bb}.btn.go{background:#087f73;border-color:#087f73}
+#reviewBox.rec{border:2px solid var(--warn)}.checks li{font-size:13px}
+.shot{width:100%;max-width:500px;height:auto;max-height:none;aspect-ratio:var(--ar,1165/1350)}.shot img,.shot canvas{width:100%;height:auto;max-height:none;object-fit:contain}.shot.editing{cursor:crosshair;touch-action:none}.guide{overflow:hidden}
+@media(max-width:1020px){.work{grid-template-columns:minmax(0,1fr) 330px}}
+@media(max-width:720px){.work{grid-template-columns:minmax(0,1fr)}}
+</style>
 <script src="jszip.min.js"></script>
-<script>window.__VER="2026-12-19.11"</script>
-<script type="module" src="app.js?v=2026-12-19.11"></script>
+<script>window.__VER="2026-12-21.2"</script>
+<script type="module" src="app.js?v=2026-12-21.2"></script>
 </body>
 </html>

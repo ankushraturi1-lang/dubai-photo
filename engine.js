@@ -1,21 +1,18 @@
 // Visa photo engine: runs fully in the browser. No photo leaves the device.
 // Face landmarks + matting come from Human (github.com/vladmandic/human), MIT licence.
 import { Human } from './human.esm.js';
-import { upscale4x } from './sr.js?v=2026-12-19.11';
+
 
 const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
 
 // head = top of hair to chin as a share of photo height; hmin/hmax = allowed range for that format
 export const PRESETS = {
-  accepted: { label: 'Dubai accepted format – 1165 × 1350 px (matches your accepted photos)', w: 1165, h: 1350, minKB: 500, maxKB: 990, head: 0.60, hmin: 0.55, hmax: 0.70, top: 0.06, mmH: 0 },
-  passport: { label: 'Passport 35 × 45 mm – 1050 × 1350 px (matches your accepted photo)', w: 1050, h: 1350, minKB: 200, maxKB: 990, head: 0.59, hmin: 0.55, hmax: 0.68, top: 0.113, mmH: 45 },
-  icao: { label: 'ICAO 51 × 51 mm (2 × 2 in) – 1200 × 1200 px', w: 1200, h: 1200, minKB: 200, maxKB: 990, head: 0.60, hmin: 0.50, hmax: 0.69, top: 0.10, mmH: 51 },
-  dubai: { label: 'Dubai / UAE portal – 1016 × 1300 px', w: 1016, h: 1300, minKB: 200, maxKB: 990, head: 0.56, hmin: 0.50, hmax: 0.72, top: 0.06, mmH: 55 },
-  gdrfa: { label: 'GDRFA upload – 1016 × 1300 px, 200–600 KB', w: 1016, h: 1300, minKB: 200, maxKB: 600, head: 0.56, hmin: 0.50, hmax: 0.72, top: 0.06, mmH: 55 },
-  icao600: { label: 'ICAO 51 × 51 mm, small file – 600 × 600 px', w: 600, h: 600, minKB: 50, maxKB: 990, head: 0.60, hmin: 0.50, hmax: 0.69, top: 0.10, mmH: 51 },
-  p3545: { label: 'Passport 35 × 45 mm, small file – 413 × 531 px', w: 413, h: 531, minKB: 30, maxKB: 990, head: 0.59, hmin: 0.55, hmax: 0.68, top: 0.113, mmH: 45 },
+  accepted: { label: 'Leverage Visas • 1165 × 1350 px', w:1165,h:1350,minKB:500,maxKB:1000,head:0.67,hmin:0.61,hmax:0.75,top:0.065,mmH:0 },
+  reference: { label:'Accepted archive • 1159 × 1358 px',w:1159,h:1358,minKB:500,maxKB:1000,head:0.67,hmin:0.61,hmax:0.75,top:0.065,mmH:0 },
+  narrow: { label:'Accepted archive • 968 × 1300 px',w:968,h:1300,minKB:500,maxKB:1000,head:0.66,hmin:0.60,hmax:0.75,top:0.06,mmH:0 },
+  passport: { label:'35 × 45 aspect ratio • 1050 × 1350 px',w:1050,h:1350,minKB:500,maxKB:1000,head:0.67,hmin:0.60,hmax:0.76,top:0.065,mmH:45 },
+  dubai: { label:'Custom alternate • 1016 × 1300 px',w:1016,h:1300,minKB:500,maxKB:1000,head:0.66,hmin:0.60,hmax:0.75,top:0.065,mmH:0 },
 };
-
 
 let human = null;
 
@@ -52,9 +49,9 @@ const triedBackends = new Set();
 export async function init(onProgress = () => {}) {
   if (human) return human;
   // weights ship as .js files (works from a plain file and from any host); serve them to tfjs through fetch
-  const files = [...MODEL_FILES, 'wasm', 'sr'];
+  const files = [...MODEL_FILES, 'wasm'];
   let done = 0;
-  const have = m => window.__W && window.__W[m === 'wasm' ? 'tfjs-backend-wasm-simd.wasm' : m + '.bin'] && (m !== 'sr' || window.__SR_MANIFEST);
+  const have = m => window.__W && window.__W[m === 'wasm' ? 'tfjs-backend-wasm-simd.wasm' : m + '.bin'];
   await Promise.all(files.map(m => (have(m) ? Promise.resolve() : loadScript(`models/${m}.bin.js`)).then(() => onProgress(0.8 * ++done / files.length))));
   const realFetch = window.fetch.bind(window);
   window.fetch = (url, opts) => {
@@ -249,10 +246,10 @@ export async function analyze(source, opts = {}) {
   const onStage = opts.onStage || (() => {});
   if (!human) await init();
   const bmp = source instanceof ImageBitmap ? source : await createImageBitmap(source, { imageOrientation: 'from-image' });
-  const k0 = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
+  const k0 = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
   let c0 = mk(bmp.width * k0, bmp.height * k0);
   ctx2(c0).drawImage(bmp, 0, 0, c0.width, c0.height);
-  c0 = trimBorders(c0);
+  if (!(source instanceof ImageBitmap)) bmp.close(); // retain the real photo edges
 
   let faces = await detectFaces(c0);
   // some laptop graphics chips return garbage to Chrome: if nothing is found, retry on the other engines
@@ -276,31 +273,8 @@ export async function analyze(source, opts = {}) {
   if (!faces.length) return { ok: false, error: 'No face found. Use a clear, front-facing photo of one person.' };
   const faceCount = faces.length;
   let f = faces[0];
-  // AI sharpening: if the photo is too small or soft for the output size, upscale it 4x with the free
-  // in-browser AI model (Real-ESRGAN), sized so the head ends up just above the size the output needs
-  let srUsed = false, k0eff = k0, preSR = null;
-  if (opts.sr !== false && backendInUse !== 'cpu') {
-    const fh = dist(f.mesh[10], f.mesh[152]), headPx = fh * 1.4, needPx = 0.6 * 1350;
-    if (headPx < needPx * 0.72) {
-      try {
-        const fIn = Math.min(1, (needPx * 1.0 / 4) / headPx);
-        // only the head-and-shoulders area that can end up in the photo (generous above the head for turbans)
-        const fcx = (f.mesh[234][0] + f.mesh[454][0]) / 2, ftop = f.mesh[10][1] - fh * 0.4;
-        const rx0 = Math.max(0, Math.floor(fcx - headPx * 1.3)), rx1 = Math.min(c0.width, Math.ceil(fcx + headPx * 1.3));
-        const ry0 = Math.max(0, Math.floor(ftop - headPx * 0.45)), ry1 = Math.min(c0.height, Math.ceil(f.mesh[152][1] + headPx * 1.1));
-        const inp = mk((rx1 - rx0) * fIn, (ry1 - ry0) * fIn); const ix = ctx2(inp); ix.imageSmoothingQuality = 'high';
-        ix.drawImage(c0, rx0, ry0, rx1 - rx0, ry1 - ry0, 0, 0, inp.width, inp.height);
-        onStage('AI sharpening…', 0);
-        preSR = { full: c0, rx0, ry0, rw: rx1 - rx0, rh: ry1 - ry0 };
-        const up = await upscale4x(human.tf, inp, p => onStage('AI sharpening…', p));
-        const sc = up.width / (rx1 - rx0);
-        c0 = up; k0eff = k0 * sc; srUsed = true;
-        f = { ...f, mesh: f.mesh.map(p => [(p[0] - rx0) * sc, (p[1] - ry0) * sc, p[2]]), box: [(f.box[0] - rx0) * sc, (f.box[1] - ry0) * sc, f.box[2] * sc, f.box[3] * sc] };
-        faces = faces.map((x, i) => (i ? x : f));
-      } catch (e) { console.warn('AI sharpening skipped', e); }
-      onStage('', 1);
-    }
-  }
+  // Preserve source pixels: no generative super-resolution or face reconstruction.
+  const srUsed = false, k0eff = k0, preSR = null;
   const eyeL = mid(f.mesh[33], f.mesh[133]), eyeR = mid(f.mesh[362], f.mesh[263]);
   const roll = Math.atan2(eyeR[1] - eyeL[1], eyeR[0] - eyeL[0]);
 
@@ -310,7 +284,7 @@ export async function analyze(source, opts = {}) {
     const piv = mid(eyeL, eyeR);
     c1 = mk(c0.width, c0.height); const x = ctx2(c1);
     x.imageSmoothingQuality = 'high';
-    x.drawImage(c0, 0, 0); // corners keep the unrotated pixels (wall or clothing) instead of empty wedges
+    // Rotate once; leave uncovered wedges transparent, never duplicate pixels.
     x.translate(piv[0], piv[1]); x.rotate(-roll); x.translate(-piv[0], -piv[1]);
     x.drawImage(c0, 0, 0);
     // rotate the landmarks with the photo instead of detecting again
@@ -394,18 +368,8 @@ export async function analyze(source, opts = {}) {
     }
   }
 
-  // the matting model is unsure at the photo's borders: where the person runs off an edge, keep the matte solid to the edge
-  {
-    const k = Math.max(3, Math.round(Math.min(W, H) * 0.02));
-    for (let y = 0; y < H; y++) {
-      const a0 = alpha[y * W + k], a1 = alpha[y * W + W - 1 - k];
-      for (let x = 0; x < k; x++) { const i = y * W + x; if (alpha[i] < a0) alpha[i] = a0; const j = y * W + W - 1 - x; if (alpha[j] < a1) alpha[j] = a1; }
-    }
-    for (let x = 0; x < W; x++) {
-      const t0 = alpha[k * W + x], b0 = alpha[(H - 1 - k) * W + x];
-      for (let y = 0; y < k; y++) { const i = y * W + x; if (alpha[i] < t0) alpha[i] = t0; const j = (H - 1 - y) * W + x; if (alpha[j] < b0) alpha[j] = b0; }
-    }
-  }
+  // Never fill missing source pixels. Retain the original source alpha after rotation.
+  for (let i=0;i<alpha.length;i++) alpha[i]=Math.min(alpha[i],px[i*4+3]);
 
   // crown = top of hair / head covering, from the matte
   const tops = [];
@@ -417,9 +381,14 @@ export async function analyze(source, opts = {}) {
   let crown = tops.length ? tops[Math.floor(tops.length * 0.15)] : forehead[1] - faceH * 0.28;
   let crownFromMatte = true;
   if (!tops.length || crown > forehead[1] - faceH * 0.05 || crown < forehead[1] - faceH * 1.3) { crown = forehead[1] - faceH * 0.28; crownFromMatte = false; }
-  const crownCut = crown <= 2; // head touches top edge of photo
+  const edgeY = Math.max(2, Math.round(H*0.006));
+  let edgeHit = 0, edgeN=0;
+  for(let x=Math.max(0,Math.round(cx-faceW*.45));x<Math.min(W,Math.round(cx+faceW*.45));x+=2){
+    edgeN++; if(alpha[edgeY*W+x]>160)edgeHit++;
+  }
+  const crownCut = crown <= edgeY || edgeHit/Math.max(1,edgeN)>.24; // head touches top edge of photo
   // hair cut by the top edge: estimate where the top of the hair really is (typically 0.4 face-heights above the forehead)
-  if (crownCut) crown = Math.min(crown, forehead[1] - faceH * 0.40);
+  if (crownCut) crown = Math.max(0,crown);
 
   // skin model from cheeks + forehead
   const skin = [];
@@ -470,372 +439,150 @@ export async function analyze(source, opts = {}) {
 
 
 
-// ---------- colour helpers (sRGB <-> CIE Lab, D65) ----------
-const S2L = new Float32Array(256);
-for (let i = 0; i < 256; i++) { const c = i / 255; S2L[i] = c > 0.04045 ? ((c + 0.055) / 1.055) ** 2.4 : c / 12.92; }
-const L2S = new Uint8ClampedArray(4097);
-for (let i = 0; i <= 4096; i++) { const c = i / 4096; L2S[i] = Math.round(255 * (c > 0.0031308 ? 1.055 * c ** (1 / 2.4) - 0.055 : 12.92 * c)); }
-const fLab = t => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-const fInv = t => (t > 0.206893 ? t * t * t : (t - 16 / 116) / 7.787);
-function rgb2lab(r, g, b, out) {
-  const R = S2L[r], G = S2L[g], B = S2L[b];
-  const x = fLab((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), y = fLab(0.2126 * R + 0.7152 * G + 0.0722 * B), z = fLab((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
-  out[0] = 116 * y - 16; out[1] = 500 * (x - y); out[2] = 200 * (y - z); return out;
-}
-function lab2rgb(L, a, b, out) {
-  const fy = (L + 16) / 116, fx = fy + a / 500, fz = fy - b / 200;
-  const X = fInv(fx) * 0.95047, Y = fInv(fy), Z = fInv(fz) * 1.08883;
-  const R = 3.2406 * X - 1.5372 * Y - 0.4986 * Z, G = -0.9689 * X + 1.8758 * Y + 0.0415 * Z, B = 0.0557 * X - 0.204 * Y + 1.057 * Z;
-  const q = v => L2S[Math.max(0, Math.min(4096, Math.round(v * 4096)))];
-  out[0] = q(R); out[1] = q(G); out[2] = q(B); return out;
-}
-// skin tone of the accepted Leverage Visas photos (average of 4 accepted photos, CIE Lab)
-export const ACCEPTED_SKIN = { L: 73, a: 20.2, b: 22.8 };
-
-// ---------- studio enhance: evens face lighting, softens skin & grain, sharpens eyes / hair ----------
-// Works on the real photo only; nothing is redrawn. Cached per photo and strength.
-const EYE_L = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
-const EYE_R = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398];
-const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185];
-const BROW_L = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
-const BROW_R = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
-const NOSTRIL = [98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48, 64];
-
-function boxBlurF(src, W, H, r, out, tmp) {
-  // separable running-sum box filter on Float32Array
-  const n = 2 * r + 1;
-  for (let y = 0; y < H; y++) {
-    const o = y * W; let acc = 0;
-    for (let x = -r; x <= r; x++) acc += src[o + Math.min(W - 1, Math.max(0, x))];
-    for (let x = 0; x < W; x++) {
-      tmp[o + x] = acc / n;
-      acc += src[o + Math.min(W - 1, x + r + 1)] - src[o + Math.max(0, x - r)];
-    }
-  }
-  for (let x = 0; x < W; x++) {
-    let acc = 0;
-    for (let y = -r; y <= r; y++) acc += tmp[Math.min(H - 1, Math.max(0, y)) * W + x];
-    for (let y = 0; y < H; y++) {
-      out[y * W + x] = acc / n;
-      acc += tmp[Math.min(H - 1, y + r + 1) * W + x] - tmp[Math.max(0, y - r) * W + x];
-    }
-  }
-  return out;
-}
-
-function enhance(A, strength) {
-  const { W, H, px, alpha, mesh: m, geo, color } = A;
-  const N = W * H, k = strength / 100;
-  const out = new Uint8ClampedArray(px);
-  if (k <= 0) return out;
-
-  // 1) even lighting: lift the darker side of the face (fixes one-sided shadows)
-  const dark = Math.min(color.cheekL, color.cheekR), light = Math.max(color.cheekL, color.cheekR);
-  const ratio = clamp(light / Math.max(1, dark), 1, 1.45);
-  const dir = color.cheekL < color.cheekR ? -1 : 1; // which side is dark (image left = -1)
-  const lift = (ratio - 1) * (0.55 + 0.35 * k);
-  // 2) skin mask: skin colour inside the face / neck, minus eyes, brows, lips, nostrils
-  const mc = mk(W, H), mx = ctx2(mc);
-  mx.fillStyle = '#fff';
-  mx.beginPath(); mx.ellipse(geo.cx, (geo.forehead + geo.chin) / 2 + geo.faceH * 0.1, geo.faceW * 0.62, geo.faceH * 0.78, 0, 0, 2 * Math.PI); mx.fill();
-  mx.globalCompositeOperation = 'destination-out'; mx.lineJoin = 'round';
-  for (const [poly, wd] of [[EYE_L, 0.05], [EYE_R, 0.05], [LIPS, 0.02], [BROW_L, 0.035], [BROW_R, 0.035], [NOSTRIL, 0.01]]) {
-    mx.beginPath(); poly.forEach((p, i) => (i ? mx.lineTo(m[p][0], m[p][1]) : mx.moveTo(m[p][0], m[p][1]))); mx.closePath();
-    mx.lineWidth = geo.faceW * wd; mx.fill(); mx.stroke();
-  }
-  const mb = mk(W, H), mbx = ctx2(mb); mbx.filter = `blur(${Math.max(2, Math.round(geo.faceW / 60))}px)`; mbx.drawImage(mc, 0, 0);
-  const md = mbx.getImageData(0, 0, W, H).data;
-  const skinW = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    const a = md[i * 4 + 3] / 255; if (a < 0.02 || alpha[i] < 150) continue;
-    const j = i * 4; const [cb, cr] = toCbCr(px[j], px[j + 1], px[j + 2]);
-    const dz = ((cb - color.mcb) / color.scb) ** 2 + ((cr - color.mcr) / color.scr) ** 2;
-    skinW[i] = a * clamp((16 - dz) / 8, 0, 1);
-  }
-  // 3) edge-preserving smoothing (guided filter) per channel, used on skin only
-  const r = Math.max(2, Math.round(geo.faceW * (0.012 + 0.01 * k)));
-  const eps = (6 + 14 * k) ** 2;
-  const I = new Float32Array(N), I2 = new Float32Array(N), mI = new Float32Array(N), mII = new Float32Array(N), tmp = new Float32Array(N);
-  const aA = new Float32Array(N), bB = new Float32Array(N), mA = new Float32Array(N), mB = new Float32Array(N);
-  const smooth = [new Uint8ClampedArray(N), new Uint8ClampedArray(N), new Uint8ClampedArray(N)];
-  for (let c = 0; c < 3; c++) {
-    for (let i = 0; i < N; i++) { const v = px[i * 4 + c]; I[i] = v; I2[i] = v * v; }
-    boxBlurF(I, W, H, r, mI, tmp); boxBlurF(I2, W, H, r, mII, tmp);
-    for (let i = 0; i < N; i++) { const va = mII[i] - mI[i] * mI[i]; const a = va / (va + eps); aA[i] = a; bB[i] = mI[i] - a * mI[i]; }
-    boxBlurF(aA, W, H, r, mA, tmp); boxBlurF(bB, W, H, r, mB, tmp);
-    for (let i = 0; i < N; i++) smooth[c][i] = mA[i] * I[i] + mB[i];
-  }
-  // 4) light sharpening for eyes, brows, hair and clothing (3x3 unsharp mask)
-  const amt = (0.35 + 0.45 * k) * (A.pose && A.pose.srUsed ? 0.3 : 1);
-  const ai = A.pose && A.pose.srUsed;
-  const skinAmt = (0.55 + 0.35 * k) * (ai ? 0.3 : 1);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const i = y * W + x, j = i * 4;
-    const sw = skinW[i] * skinAmt;
-    // lighting gain: ramps from the face centre towards the dark side
-    let g = 1;
-    if (lift > 0.005) { const t = ((x - geo.cx) / (geo.faceW * 0.5)) * dir; g = 1 + lift * clamp(t, 0, 1.2) * (alpha[i] / 255); }
-    for (let c = 0; c < 3; c++) {
-      let v = px[j + c];
-      if (sw > 0) v = v * (1 - sw) + smooth[c][i] * sw;
-      else if (x > 0 && y > 0 && x < W - 1 && y < H - 1 && alpha[i] > 128) {
-        const nb = (px[j - 4 + c] + px[j + 4 + c] + px[j - W * 4 + c] + px[j + W * 4 + c]) / 4;
-        v = v + amt * (v - nb);
-      }
-      out[j + c] = v * g;
-    }
-  }
-  // 5) clarity: local contrast so eyes, brows and lips have the crisp studio depth of the accepted photos
-  const cl = 0.25 + 0.35 * k;
-  if (cl > 0) {
-    const Y = new Float32Array(N), Yb = new Float32Array(N);
-    for (let i = 0; i < N; i++) { const j = i * 4; Y[i] = 0.299 * out[j] + 0.587 * out[j + 1] + 0.114 * out[j + 2]; }
-    boxBlurF(Y, W, H, Math.max(4, Math.round(geo.faceW * 0.05)), Yb, tmp);
-    for (let i = 0; i < N; i++) {
-      if (alpha[i] < 100) continue;
-      const dlt = cl * (Y[i] - Yb[i]), j = i * 4;
-      out[j] += dlt; out[j + 1] += dlt; out[j + 2] += dlt;
-    }
-  }
-  return out;
-}
-
-// ---------- render (cheap, re-run when sliders move) ----------
-export function render(A, opt) {
-  const { W, H, px, alpha, geo, color } = A;
-  const P = opt.preset;
-  const outW = P.w, outH = P.h;
-
-  // tone: white balance from original wall colour + exposure from skin
-  let gain = [1, 1, 1];
-  if (opt.autoColor && color.bgMed) {
-    const [r, g, b] = color.bgMed; const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    if (mx > 60 && (mx - mn) / mx < 0.18) { const avg = (r + g + b) / 3; gain = [avg / r, avg / g, avg / b].map(v => clamp(1 + (v - 1) * 0.7, 0.88, 1.15)); }
-  }
-  if (opt.autoColor && gain.every(v => v === 1) && color.avg) {
-    // coloured wall: fall back to a gentle grey-world balance (removes yellow / red casts)
-    const [r, g, b] = color.avg, avg = (r + g + b) / 3;
-    gain = [avg / r, avg / g, avg / b].map(v => clamp(1 + (v - 1) * 0.5, 0.92, 1.1));
-  }
-  const targetL = (opt.enhance === false ? 162 : 172) + (opt.brightness || 0) * 2.2; // accepted photos: skin around 170
-  const sL = lum(color.skinL * gain[0], color.skinL * gain[1], color.skinL * gain[2]) || 128;
-  const gamma = (opt.enhance !== false && (opt.enhanceStrength ?? 60) > 0) ? 1 : opt.autoColor ? clamp(Math.log(targetL / 255) / Math.log(clamp(sL, 20, 250) / 255), 0.72, 1.35) : clamp(1 - (opt.brightness || 0) * 0.012, 0.6, 1.4);
-  const pop = opt.enhance === false ? 0 : 0.04 * ((opt.enhanceStrength ?? 60) / 60);
-  const match = opt.enhance === false ? 0 : Math.min(1, (opt.enhanceStrength ?? 60) / 60);
-  const lut = [0, 1, 2].map(c => { const t = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) { let u = Math.pow(clamp(v * gain[c], 0, 255) / 255, gamma); u = u + pop * Math.sin((u - 0.5) * Math.PI) * 0.5; t[v] = 255 * clamp(u, 0, 1); } return t; });
-
-  // subject layer: rebuilt only when tone settings change; head size / position only redraw (instant)
-  const enhK = opt.enhance === false ? 0 : (opt.enhanceStrength ?? 60);
-  // studio warmth: accepted photos have rich, warm skin (chroma ~40); dull phone photos are greyer
-  const skinChroma = Math.hypot(color.mcb - 128, color.mcr - 128);
-  const satF = enhK ? 1 + (clamp(40 / Math.max(8, skinChroma), 1, 1.38) - 1) * Math.min(1, enhK / 60) : 1;
-  if (A._enhK !== enhK) { A._enh = enhK ? enhance(A, enhK) : null; A._enhK = enhK; A._toneKey = null; }
-  const src0 = A._enh || px;
-  const toneKey = gain.join() + '|' + gamma.toFixed(4) + '|' + enhK + '|' + satF.toFixed(3) + '|' + match + '|' + (opt.brightness || 0);
-  let subj = A._subj;
-  if (!subj || A._toneKey !== toneKey) {
-  subj = A._subj || mk(W, H); const sc = ctx2(subj); const id = sc.createImageData(W, H); const d = id.data;
-  // match to the accepted photos: measure this photo's skin (after enhance + white balance) in Lab
-  let gL = 1, dA = 0, dB = 0;
-  const fcy = (geo.forehead + geo.chin) / 2 + geo.faceH * 0.15;
-  const lab = [0, 0, 0], rgbO = [0, 0, 0];
-  if (match > 0) {
-    let sl = 0, sa = 0, sb = 0, n = 0;
-    for (const p of [50, 280, 101, 330, 205, 425, 151, 9]) {
-      const q = A.mesh[p], rr = Math.max(2, Math.round(geo.faceW * 0.025));
-      for (let y = Math.round(q[1] - rr); y <= q[1] + rr; y += 2) for (let x = Math.round(q[0] - rr); x <= q[0] + rr; x += 2) {
-        if (x < 0 || y < 0 || x >= W || y >= H) continue;
-        const j = (y * W + x) * 4; rgb2lab(lut[0][src0[j]], lut[1][src0[j + 1]], lut[2][src0[j + 2]], lab);
-        sl += lab[0]; sa += lab[1]; sb += lab[2]; n++;
-      }
-    }
-    if (n) {
-      sl /= n; sa /= n; sb /= n;
-      const tL = ACCEPTED_SKIN.L + (opt.brightness || 0) * 0.5;
-      const want = sl + (tL - sl) * match;
-      gL = clamp(Math.log(want / 100) / Math.log(clamp(sl, 5, 98) / 100), 0.45, 1.6); // power curve: blacks stay black, whites stay white
-      dA = clamp((ACCEPTED_SKIN.a - sa) * match, -14, 14);
-      dB = clamp((ACCEPTED_SKIN.b - sb) * match, -16, 16);
-    }
-  }
-  for (let i = 0, j = 0; i < W * H; i++, j += 4) {
-    let r = lut[0][src0[j]], g = lut[1][src0[j + 1]], b = lut[2][src0[j + 2]];
-    if (match > 0 && alpha[i] > 8) {
-      rgb2lab(r, g, b, lab);
-      // colour shift strongest on skin, light elsewhere so clothes keep their colour
-      // smooth face-and-neck area gets the full match; clothes keep their colour; dark hair is not tinted
-      const xx = i % W, yy = (i / W) | 0;
-      const ex = (xx - geo.cx) / (geo.faceW * 0.78), ey = (yy - fcy) / (geo.faceH * 1.0);
-      const fm = clamp((1.35 - (ex * ex + ey * ey)) / 0.6, 0, 1);
-      const L0 = clamp(lab[0], 0, 100);
-      const wL = 0.2 + 0.8 * fm, wAB = (0.04 + 0.96 * fm) * clamp((L0 - 18) / 22, 0, 1);
-      const Ln = L0 + (100 * Math.pow(L0 / 100, gL) - L0) * wL;
-      lab2rgb(Ln, lab[1] + dA * wAB, lab[2] + dB * wAB, rgbO); r = rgbO[0]; g = rgbO[1]; b = rgbO[2];
-    } else if (satF !== 1) { const y = 0.299 * r + 0.587 * g + 0.114 * b; r = y + (r - y) * satF; g = y + (g - y) * satF; b = y + (b - y) * satF; }
-    // un-mix the old background from soft hair edges so no grey halo remains
-    const a = alpha[i] / 255;
-    if (a > 0.15 && a < 0.95 && color.bgMed) {
-      const bgc = color.bgMed;
-      r = clamp((r - (1 - a) * lut[0][bgc[0]] * 0.4) / (1 - (1 - a) * 0.4), 0, 255);
-      g = clamp((g - (1 - a) * lut[1][bgc[1]] * 0.4) / (1 - (1 - a) * 0.4), 0, 255);
-      b = clamp((b - (1 - a) * lut[2][bgc[2]] * 0.4) / (1 - (1 - a) * 0.4), 0, 255);
-    }
-    d[j] = r; d[j + 1] = g; d[j + 2] = b; d[j + 3] = alpha[i];
-  }
-  sc.putImageData(id, 0, 0);
-  A._subj = subj; A._toneKey = toneKey;
-  }
-
-  // geometry: head height & position
-  const headPx = geo.chin - geo.crown;
-  // if the original stops close below the chin, enlarge the head (up to the ICAO 74%) instead of inventing body
-  const bodyPx = H - geo.chin;
-  const needHead = (1 - P.top) / (1 + bodyPx / headPx);
-  let auto = clamp(Math.max(P.head, Math.min(needHead, P.head + 0.05)), P.hmin, P.hmax); // tight crops are filled in rather than zoomed
-  // hair cut at the top: the photo's top edge becomes the frame's top edge, so size the head to let the real photo fill the height
-  if (geo.crownCut) auto = clamp(Math.max(auto, (geo.chin - geo.crown) / H), P.hmin, P.hmax);
-  const headRatio = opt.headPct != null ? clamp(opt.headPct, 0.4, 0.86) : auto;
-  const s = (headRatio * outH) / headPx;
-  // keep the gap above the head the same share of what is left, so a bigger head does not push the chin off
-  const topFrac = clamp(P.top * (1 - headRatio) / (1 - P.head) + (opt.shiftY || 0), 0.015, 1 - headRatio - 0.02);
-  const crownOut = topFrac * outH;
-  const tx = outW / 2 - geo.cx * s;
-  let ty = crownOut - geo.crown * s;
-  if (geo.crownCut && ty > 0) ty = 0; // hair cut at the top of the original: let it run off the top edge, no flat white line
-
-  // parts of the frame the original photo does not cover (tight crops): rebuild clothing by mirroring the
-  // client's own clothing outward, and complete cut-off hair with a dome of their own hair. The face is never touched.
-  const padL = Math.min(W * 0.6, Math.max(0, Math.ceil(tx / s) + 2));
-  const padR = Math.min(W * 0.6, Math.max(0, Math.ceil((outW - (tx + W * s)) / s) + 2));
-  const padB = Math.min(H * 0.6, Math.max(0, Math.ceil((outH - (ty + H * s)) / s) + 2));
-  const hairGap = 0; // cut-off hair is not invented; the photo's top edge is aligned with the frame instead
-  const padT = Math.min(H * 0.3, hairGap);
-  let src = subj, ox = 0, oy = 0, extended = false, hairFilled = false;
-  if (padL > 2 || padR > 2 || padB > 2 || padT > 2) {
-    const E = mk(W + padL + padR, H + padT + padB); const ec = E.getContext('2d');
-    ec.imageSmoothingQuality = 'high';
-    ec.drawImage(subj, padL, padT);
-    const yShoulder = Math.max(0, Math.round(geo.chin - geo.faceH * 0.05)); // sides: only from the shoulders down
-    const blurPx = Math.max(2, Math.round(geo.faceW / 40));
-    const mirrorX = (w, fromLeft) => {
-      if (w < 2) return;
-      const ex = fromLeft ? 1 : W - 2;
-      let yEdge = -1; // where the clothing reaches this edge of the original
-      for (let y = yShoulder; y < H; y++) if (alpha[y * W + ex] > 128) { yEdge = y; break; }
-      if (yEdge < 0) return;
-      const hh = H - yShoulder;
-      const t = mk(w, hh); const tc = t.getContext('2d');
-      tc.translate(w, 0); tc.scale(-1, 1);
-      tc.drawImage(subj, fromLeft ? 0 : W - w, yShoulder, w, hh, 0, 0, w, hh);
-      tc.setTransform(1, 0, 0, 1, 0, 0);
-      // shoulder line keeps sloping down and outward
-      const slope = 0.5, y0 = yEdge - yShoulder, inner = fromLeft ? w : 0, outer = fromLeft ? 0 : w;
-      tc.globalCompositeOperation = 'destination-in'; tc.fillStyle = '#000';
-      tc.beginPath(); tc.moveTo(inner, y0); tc.lineTo(outer, y0 + w * slope); tc.lineTo(outer, hh + 10); tc.lineTo(inner, hh + 10); tc.closePath(); tc.fill();
-      ec.drawImage(t, fromLeft ? 0 : padL + W, padT + yShoulder);
-    };
-    mirrorX(Math.round(padL), true); mirrorX(Math.round(padR), false);
-    if (padB > 2) {
-      const w = E.width, h = Math.round(padB), y0 = padT + H - h;
-      const t = mk(w, h); const tc = t.getContext('2d');
-      tc.translate(0, h); tc.scale(1, -1); tc.drawImage(E, 0, y0, w, h, 0, 0, w, h);
-      ec.drawImage(t, 0, padT + H);
-    }
-    if (padT > 2) {
-      // hair span along the top edge
-      let x0 = W, x1 = 0;
-      for (let x = Math.max(0, Math.round(geo.cx - geo.faceW)); x < Math.min(W, geo.cx + geo.faceW); x++) if (alpha[2 * W + x] > 128) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
-      if (x1 > x0) {
-        // dome in the colour of the hair at the cut edge, softly edged, overlapping the real hair so there is no seam
-        const h = Math.round(padT), ov = Math.max(4, Math.round(geo.faceH * 0.03)), H2 = h + ov;
-        let cr = 0, cg = 0, cb = 0, cn = 0;
-        for (let y = 0; y < Math.min(H, 8); y++) for (let x = x0; x <= x1; x++) { const i = y * W + x; if (alpha[i] > 200) { const j = i * 4; cr += px[j]; cg += px[j + 1]; cb += px[j + 2]; cn++; } }
-        const hc = cn ? [cr / cn, cg / cn, cb / cn] : color.hair;
-        const lt = (lut[0] && cn) ? [lut[0][Math.round(hc[0])], lut[1][Math.round(hc[1])], lut[2][Math.round(hc[2])]] : hc;
-        const m = mk(W, H2 + 24); const mc = m.getContext('2d');
-        mc.filter = `blur(${Math.max(1, Math.round(geo.faceW / 120))}px)`;
-        mc.fillStyle = `rgb(${lt.map(v => Math.round(v)).join(',')})`;
-        mc.beginPath(); mc.ellipse((x0 + x1) / 2, H2 + 24, (x1 - x0) / 2, H2 + 24, 0, Math.PI, 2 * Math.PI); mc.fill();
-        mc.filter = 'none'; mc.globalCompositeOperation = 'source-atop'; mc.globalAlpha = 0.35;
-        mc.drawImage(subj, 0, 0, W, Math.min(H, 12), 0, 0, W, H2 + 24); // a little of the real hair texture
-        ec.drawImage(m, 0, 0, W, H2, padL, 0, W, H2);
-        hairFilled = true;
-      }
-    }
-    src = E; ox = padL; oy = padT;
-    extended = (padL + padR) * s / outW > 0.03 || padB * s / outH > 0.02;
-  }
-
-  const out = opt.target && opt.target.width === outW && opt.target.height === outH ? opt.target : mk(outW, outH);
-  const oc = out.getContext('2d');
-  oc.fillStyle = '#fff'; oc.fillRect(0, 0, outW, outH);
-  oc.imageSmoothingQuality = 'high';
-  oc.drawImage(src, tx - ox * s, ty - oy * s, src.width * s, src.height * s);
-  const headTopOut = ty + geo.crown * s;
-  return { canvas: out, meta: { headRatio, autoHead: auto, scale: s, extended, hairFilled, headTopOut, chinOut: ty + geo.chin * s, upscaled: s > 1.6, gamma, gain } };
+// ---------- non-generative portrait finishing ----------
+const sideStarts = (A,side) => {
+  const {W,H,alpha,geo}=A, x=side===0?2:W-3;
+  let n=0;
+  for(let y=Math.max(0,Math.round(geo.chin-geo.faceH*.15));y<H;y+=3) if(alpha[y*W+x]>160)n++;
+  return n>=5;
+};
+export function render(A,opt){
+ const {W,H,px,alpha,geo,color}=A, P=opt.preset, outW=P.w,outH=P.h;
+ const gain=[1,1,1];
+ if(opt.autoColor && color.bgMed){
+   const [r,g,b]=color.bgMed, mx=Math.max(r,g,b),mn=Math.min(r,g,b);
+   if(mx>75 && (mx-mn)/mx<.22){const avg=(r+g+b)/3;[r,g,b].forEach((v,i)=>gain[i]=clamp(1+(avg/Math.max(v,1)-1)*.65,.90,1.12));}
+ }
+ // Correct exposure gently; no fixed skin colour, face reshaping, or skin smoothing.
+ let autoGamma=1;
+ if(opt.autoColor){
+   if(color.skinL<95)autoGamma=.84;
+   else if(color.skinL>220)autoGamma=1.10;
+ }
+ const gamma=clamp(autoGamma-(opt.brightness||0)*.013,.60,1.55);
+ const contrast=1+(opt.contrast||0)/100;
+ const warmth=(opt.warmth||0)/100;
+ const strength=opt.enhance===false?0:(opt.enhanceStrength??35)/100;
+ const lut=[0,1,2].map(c=>Uint8ClampedArray.from({length:256},(_,v)=>{
+   const temp=c===0?1+warmth*.28:c===2?1-warmth*.28:1;
+   const k=255*Math.pow(clamp(v*gain[c]*temp,0,255)/255,gamma);
+   return clamp((k-128)*contrast+128,0,255);
+ }));
+ const key=[gain,gamma,contrast,warmth,strength,opt.whiteBg!==false,A.maskRevision||0].join('|');
+ let subj=A._subj;
+ if(!subj||A._toneKey!==key){
+   subj=A._subj||mk(W,H);
+   const sc=ctx2(subj), id=sc.createImageData(W,H),d=id.data;
+   const dark=Math.min(color.cheekL,color.cheekR),light=Math.max(color.cheekL,color.cheekR);
+   const dir=color.cheekL<color.cheekR?-1:1;
+   const lift=opt.autoColor?clamp(light/Math.max(1,dark)-1,0,.38)*strength:0;
+   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+     const i=y*W+x,j=i*4,a=alpha[i]/255;
+     const faceMask=clamp(1-Math.abs(y-(geo.forehead+geo.chin)/2)/Math.max(1,geo.faceH),0,1);
+     const g=1+lift*faceMask*clamp((x-geo.cx)/(geo.faceW*.5)*dir,0,1);
+     for(let c=0;c<3;c++){
+       let z=px[j+c];
+       // Conservative sharpening uses captured pixels only, with a capped edge response.
+       if(strength&&a>.93&&x>0&&x<W-1&&y>0&&y<H-1){
+         const nb=(px[j-4+c]+px[j+4+c]+px[j-W*4+c]+px[j+W*4+c])/4;
+         z=clamp(z+clamp((z-nb)*strength*.65,-10,10),0,255);
+       }
+       d[j+c]=clamp(lut[c][Math.round(z)]*g,0,255);
+     }
+     d[j+3]=opt.whiteBg===false?px[j+3]:alpha[i];
+   }
+   sc.putImageData(id,0,0); A._subj=subj;A._toneKey=key;
+ }
+ const headPx=Math.max(1,geo.chin-geo.crown), leftCut=sideStarts(A,0), rightCut=sideStarts(A,1);
+ // Choose scale using the measured head, remaining chest, and truncated shoulder edges.
+ // If a legitimate crop is impossible, display the true gap and flag a retake.
+ const minimumBody=(1-P.top)*headPx/Math.max(1,H-geo.crown);
+ const minLeft=leftCut?(outW/2)*headPx/(outH*Math.max(1,geo.cx)):0;
+ const minRight=rightCut?(outW/2)*headPx/(outH*Math.max(1,W-geo.cx)):0;
+ const auto=clamp(Math.max(P.head,minimumBody,minLeft,minRight),P.hmin,P.hmax);
+ const headRatio=opt.headPct!=null?clamp(opt.headPct,.42,.85):auto;
+ const scale=headRatio*outH/headPx;
+ const topFrac=clamp(P.top+(opt.shiftY||0),.015,.95-headRatio);
+ let tx=outW*(.5+(opt.shiftX||0))-geo.cx*scale;
+ let ty=topFrac*outH-geo.crown*scale;
+ if(geo.crownCut&&ty>0)ty=0;
+ // No mirroring, cloning, stretching, or reconstruction.
+ const leftGap=leftCut&&tx>outW*.012,rightGap=rightCut&&tx+W*scale<outW*.988;
+ const bottomGap=ty+H*scale<outH*.988;
+ const out=opt.target&&opt.target.width===outW&&opt.target.height===outH?opt.target:mk(outW,outH);
+ const oc=out.getContext('2d');oc.fillStyle='#fff';oc.fillRect(0,0,outW,outH);oc.imageSmoothingQuality='high';
+ oc.drawImage(subj,tx,ty,W*scale,H*scale);
+ const headTopOut=ty+geo.crown*scale,chinOut=ty+geo.chin*scale;
+ // Inspect actual foreground in shoulder and bottom regions, not a fabricated completion.
+ const probe=mk(120,140),pc=ctx2(probe);pc.drawImage(out,0,0,120,140);
+ const pd=pc.getImageData(0,0,120,140).data;
+ const fill=(x0,x1,y0,y1)=>{let n=0,k=0;for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){let j=(y*120+x)*4;n++;if(Math.min(pd[j],pd[j+1],pd[j+2])<242)k++;}return k/Math.max(1,n);};
+ const shoulderL=fill(8,43,112,138),shoulderR=fill(77,112,112,138);
+ return {canvas:out,meta:{headRatio,autoHead:auto,scale,tx,ty,leftGap,rightGap,bottomGap,extended:false,hairFilled:false,headTopOut,chinOut,eyeOut:ty+geo.eyeY*scale,centerOut:tx+geo.cx*scale,shoulderL,shoulderR,upscaled:scale>1.6,gamma,gain}};
 }
 
 // ---------- checks ----------
-export function checks(A, R, opt) {
-  const p = A.pose, g = A.geo, c = A.color, list = [];
-  const add = (level, title, detail) => list.push({ level, title, detail });
-  const P = opt.preset, hr = R.meta.headRatio;
-  const mm = P.mmH ? ` (${(hr * P.mmH).toFixed(1)} mm of ${P.mmH} mm)` : '';
-  const rng = `${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}%`;
-  if (hr >= P.hmin - 0.001 && hr <= P.hmax + 0.001) add('pass', `Head height ${Math.round(hr * 100)}% of photo${mm}`, `Top of hair to chin; this format allows ${rng}.`);
-  else add('warn', `Head height ${Math.round(hr * 100)}% of photo${mm}`, `Outside ${rng} for this format. Move the Head height slider back into range.`);
-  if (opt.enhance !== false) add('pass', 'Matched to your accepted photos', 'Skin brightness and tone set to the accepted photos’ values; lighting evened, skin and grain softened, eyes and hair sharpened. The face is not redrawn.');
-  add('pass', 'Head centred, proportions kept', 'Scaled evenly, never stretched or squeezed.');
-  if (c.skinL < 70) add('warn', 'Original photo was dark', 'Brightened automatically. Check the face looks natural; retake in better light if it looks grainy.');
-  else if (c.skinL > 232) add('warn', 'Original photo was washed out', 'Toned down automatically, but lost detail cannot be recovered. Retake without flash if the face looks pale.');
-  else add('pass', 'Brightness and contrast natural', '');
-  const gn = R.meta.gain || [1, 1, 1];
-  if (Math.max(...gn.map(v => Math.abs(v - 1))) > 0.03) add('pass', 'Colour cast corrected', 'Yellow / red tint from the lighting was neutralised.');
-  if (A.faceCount > 1) add('warn', 'More than one face found', 'Only the largest face was used. The photo must show the applicant alone.');
-  const yawBad = Math.max(Math.abs(p.yaw), Math.abs(Math.log(p.turn)) * 40);
-  if (yawBad > 14) add('fail', 'Head turned to one side', 'Retake facing the camera straight. This cannot be fixed without changing the face.');
-  else if (yawBad > 8) add('warn', 'Head slightly turned', 'Check both ears / face edges look equally visible.');
-  else add('pass', 'Facing the camera', '');
-  if (Math.abs(p.pitch) > 15) add('warn', 'Chin tilted up or down', 'Retake with the head level.');
-  add('pass', Math.abs(p.roll) > 0.5 ? `Head tilt straightened (${p.roll.toFixed(1)}°)` : 'Head level', '');
-  if (p.eyeOpen < 0.17) add('fail', 'Eyes look closed or half-closed', 'Retake with eyes fully open.');
-  else add('pass', 'Eyes open', '');
-  if (p.mouthGap > 0.035) add('fail', 'Mouth open', 'Retake with mouth closed.');
-  else if ((p.emo.happy || 0) > 0.55) add('warn', 'Smile detected', 'Dubai/ICAO wants a neutral expression. Retake if the smile shows teeth or is wide.');
-  else add('pass', 'Neutral expression', '');
-  if (p.sharp < 40 && !p.srUsed) add('warn', 'Photo looks soft / blurry', 'Use the original camera file, not a WhatsApp-forwarded copy.');
-  if (p.srUsed) add('pass', 'AI sharpening applied', 'The photo was small or soft, so it was upscaled with the built-in AI model for a crisp result.');
-  if (!p.srUsed && p.srcFaceH < 220) add('warn', 'Low resolution photo', `The face is only ${Math.round(p.srcFaceH)} px tall in the original. Output will be upscaled and may look soft.`);
-  const ratio = Math.max(c.cheekL, c.cheekR) / Math.max(1, Math.min(c.cheekL, c.cheekR));
-  if (ratio > 1.35) add('warn', 'Uneven light on the face', 'One side of the face is darker. Shadows on the face are a common rejection reason; retake facing a window or light.');
-  if (g.crownCut) add('warn', 'Top of hair was cut off in the original', 'The hair runs off the top edge of the photo. Usually accepted, but if the portal rejects it, retake with space above the head.');
-  if (!g.crownFromMatte) add('warn', 'Top of head estimated', 'Hair line could not be traced; check the head size visually.');
-  if (R.meta.extended) add('warn', 'Shoulders were cropped in the original', 'The clothing was extended from the client’s own clothes to fill the frame. Check it looks natural.');
-  if (c.clothL != null && c.clothL > 215) add('warn', 'White or very light clothing', 'Light clothes blend into the white background, a common rejection reason. Ask the client to wear a darker or coloured top.');
-  if (c.bgMed) {
-    const [r, gg, b] = c.bgMed; const sat = (Math.max(r, gg, b) - Math.min(r, gg, b)) / Math.max(1, Math.max(r, gg, b));
-    add('pass', 'Background replaced with plain white', sat > 0.18 ? 'Original wall was coloured; check hair edges for a colour fringe.' : '');
-  }
-  return list;
+export function checks(A,R,opt){
+ const p=A.pose,g=A.geo,c=A.color,m=R.meta,P=opt.preset,list=[];
+ const add=(level,title,detail='')=>list.push({level,title,detail});
+ const head=Math.round(m.headRatio*100), min=Math.round(P.hmin*100),max=Math.round(P.hmax*100);
+ add(m.headRatio>=P.hmin-.001&&m.headRatio<=P.hmax+.001?'pass':'warn',`Head height ${head}%`,`Team reference band: ${min}–${max}% (not an immigration verdict).`);
+ const top=m.headTopOut/P.h;
+ add(top>=.035&&top<=.13?'pass':'warn',`Headroom ${Math.round(top*100)}%`, 'Keep space above all hair or head covering.');
+ add(Math.abs(m.centerOut/P.w-.5)<=.035?'pass':'warn','Horizontal alignment','Keep the face close to the centre.');
+ if(g.crownCut||m.headTopOut<0)add('fail','Hair / head covering cropped','Retake with clear space above the entire head. The editor will not invent missing hair.');
+ if(!g.crownFromMatte)add('warn','Crown position estimated','Review the hair boundary and guides manually.');
+ if(m.leftGap||m.rightGap||m.bottomGap)add('fail','Missing shoulder or chest pixels','Adjust crop if possible. Otherwise retake with more upper body visible. Nothing has been extended or mirrored.');
+ else if(m.shoulderL<.25||m.shoulderR<.25)add('warn','Review shoulder visibility','Check that both shoulders and enough upper chest remain visible.');
+ else add('pass','Shoulders and chest in frame','No synthetic extensions.');
+ if(A.faceCount>1)add('fail','Multiple faces detected','Use an image of only the applicant.');
+ const yaw=Math.max(Math.abs(p.yaw||0),Math.abs(Math.log(Math.max(.01,p.turn)))*40);
+ if(yaw>17)add('fail','Head appears turned','Retake straight-on; the face is not reshaped.');
+ else if(yaw>9)add('warn','Review head direction','Check the face and eyes look directly towards the camera.');
+ else add('pass','Frontal alignment appears good');
+ if(Math.abs(p.pitch||0)>15)add('warn','Review chin angle','Retake if the head is tipped up or down.');
+ if(p.eyeOpen<.13)add('warn','Check eye visibility','Eyes may appear partly closed; review manually, including natural eye differences.');
+ else add('pass','Eyes appear open','Confirm gaze and absence of glare manually.');
+ if(p.mouthGap>.045)add('fail','Mouth may be open','Retake with mouth closed, unless an applicable exception applies.');
+ else if(p.mouthGap>.022||(p.emo.happy||0)>.82)add('warn','Review expression','Check for a neutral expression and closed mouth. A classifier cannot reliably judge every expression.');
+ else add('pass','Mouth appears closed');
+ if(p.srcFaceH<250||p.sharp<40)add('warn','Source detail may be insufficient','Resizing cannot recover uncaptured details. Use the original camera file or retake.');
+ else add('pass','Source facial detail looks adequate');
+ const ratio=Math.max(c.cheekL,c.cheekR)/Math.max(1,Math.min(c.cheekL,c.cheekR));
+ if(ratio>1.5||c.skinL<65||c.skinL>233)add('warn','Review lighting','Deep shadows or clipped highlights may need a retake.');
+ else add('pass','No major exposure imbalance detected');
+ if(c.clothL!=null&&c.clothL>215)add('warn','Light clothing','Review the shoulder outline against white.');
+ add(opt.whiteBg===false?'warn':'pass',opt.whiteBg===false?'Original background retained':'White background applied','Inspect hair, ears, jewellery and shoulder edges at full size.');
+ return list;
 }
 
-// ---------- encoding to a size window ----------
-export async function encode(canvas, minKB, maxKB) {
-  const blobAt = q => new Promise(r => canvas.toBlob(r, 'image/jpeg', q));
-  let lo = 0.5, hi = 1.0, best = null;
-  const top = await blobAt(1.0);
-  if (top.size / 1024 <= maxKB) {
-    if (top.size / 1024 >= minKB) {
-      // find the lowest quality still above min? No: highest quality that fits max is top itself.
-      return { blob: top, q: 1.0, kb: top.size / 1024, note: '' };
-    }
-    return { blob: top, q: 1.0, kb: top.size / 1024, note: `Max quality gives ${Math.round(top.size / 1024)} KB, below the ${minKB} KB minimum set. Most portals accept smaller files; lower the minimum if yours does.` };
-  }
-  for (let k = 0; k < 9; k++) {
-    const q = (lo + hi) / 2; const b = await blobAt(q);
-    if (b.size / 1024 <= maxKB) { best = { blob: b, q }; lo = q; } else hi = q;
-  }
-  if (!best) { const b = await blobAt(0.5); best = { blob: b, q: 0.5 }; }
-  return { ...best, kb: best.blob.size / 1024, note: '' };
+// Browser JPEG re-encoding removes source metadata. Replace APP/COM headers with
+// one minimal JFIF header with 300 dpi; compressed image data is left untouched.
+export async function cleanJpeg(blob){
+ const b=new Uint8Array(await blob.arrayBuffer());
+ if(b[0]!==255||b[1]!==216)throw Error('Not a JPEG');
+ const parts=[b.slice(0,2),new Uint8Array([255,224,0,16,74,70,73,70,0,1,1,1,1,44,1,44,0,0])];
+ let i=2;
+ while(i<b.length){
+   const start=i;if(b[i++]!==255)throw Error('Invalid JPEG segment');
+   while(b[i]===255)i++;const marker=b[i++];
+   if(marker===218||marker===217){parts.push(b.slice(start));break;}
+   if(marker===1||(marker>=208&&marker<=215)){parts.push(b.slice(start,i));continue;}
+   const length=b[i]*256+b[i+1],end=i+length;
+   if(length<2||end>b.length)throw Error('Invalid JPEG length');
+   if(!((marker>=224&&marker<=239)||marker===254))parts.push(b.slice(start,end));
+   i=end;
+ }
+ return new Blob(parts,{type:'image/jpeg'});
 }
-export const __mem = () => human ? human.tf.memory() : null;
+export async function encode(canvas,minKB,maxKB){
+ if(!Number.isFinite(minKB)||!Number.isFinite(maxKB)||minKB<0||maxKB<minKB||maxKB<1)throw Error('Choose a valid KB range.');
+ // Decimal KB matches the strict 1,000,000-byte upper limit.
+ const blobAt=async q=>cleanJpeg(await new Promise((res,rej)=>canvas.toBlob(b=>b?res(b):rej(Error('JPEG encoding failed')),'image/jpeg',q)));
+ const max=maxKB*1000,min=minKB*1000;let blob=await blobAt(1),q=1;
+ if(blob.size>max){let lo=0,hi=1,best=null;for(let i=0;i<12;i++){let test=(lo+hi)/2,b=await blobAt(test);if(b.size<=max){best={b,q:test};lo=test;}else hi=test;}if(best){blob=best.b;q=best.q;}else {blob=await blobAt(0);q=0;}}
+ const kb=blob.size/1000,valid=blob.size>=min&&blob.size<=max;
+ const note=valid?'':blob.size<min?`Highest JPEG quality is only ${Math.round(kb)} KB; no artificial filler added. Retake with a more detailed original or revise the minimum if permitted.`:`Unable to meet the ${maxKB} KB maximum at these dimensions.`;
+ return {blob,q,kb,note,valid};
+}
+export const __mem=()=>human?human.tf.memory():null;
