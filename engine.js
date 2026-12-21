@@ -1,6 +1,7 @@
 // Visa photo engine: runs fully in the browser. No photo leaves the device.
 // Face landmarks + matting come from Human (github.com/vladmandic/human), MIT licence.
 import { Human } from './human.esm.js';
+import { upscale4x } from './sr.js?v=2026-12-21.5';
 
 
 const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
@@ -468,13 +469,14 @@ export function framePhoto(A,opt){
  const minBoth=leftCut&&rightCut?outW*headPx/(outH*W):0;
  const fillNeed=Math.max(minBody,minL,minR,minBoth);
  const referenceLimit=Math.min(P.hmax,P.head+.045);
+ const fillMode=opt.frameMode==='fill'||(opt.frameMode==='smart'&&!preserve&&fillNeed>referenceLimit);
  let auto=P.head;
- if(preserve&&opt.frameMode!=='fill')auto=sourceHead;
- else if(opt.frameMode==='fill')auto=clamp(Math.max(P.head,fillNeed),P.hmin,.82);
+ if(preserve&&!fillMode)auto=sourceHead;
+ else if(fillMode)auto=clamp(Math.max(P.head,fillNeed),P.hmin,.82);
  else if(!g.crownCut&&fillNeed<=referenceLimit)auto=Math.max(P.head,fillNeed);
  const headRatio=manualHead?clamp(opt.headPct,.42,.85):auto;
  const scale=headRatio*outH/headPx;
- let topFrac=clamp(!manualTop&&preserve&&!manualHead&&opt.frameMode!=='fill'?sourceTop:topBase,.015,.95-headRatio);
+ let topFrac=clamp(!manualTop&&preserve&&!manualHead&&!fillMode?sourceTop:topBase,.015,.95-headRatio);
  // Only shift when it yields a useful crop without crossing the reference limits.
  const bottomTop=1-(H-g.crown)*scale/outH;
  if(!manualTop&&bottomTop<=maxTop&&bottomTop>topFrac)topFrac=bottomTop;
@@ -484,11 +486,11 @@ export function framePhoto(A,opt){
    const hi=Math.min(outW*.53-g.cx*scale,leftCut?0:Infinity);
    if(lo<=hi+1e-6)tx=lo>hi?(lo+hi)/2:clamp(tx,lo,hi);
  }
- if(preserve&&!manualSide&&!manualHead&&opt.frameMode!=='fill')tx=(outW-W*scale)/2;
+ if(preserve&&!manualSide&&!manualHead&&!fillMode)tx=(outW-W*scale)/2;
  const ty=topFrac*outH-g.crown*scale;
  const leftGap=leftCut&&tx>outW*.012,rightGap=rightCut&&tx+W*scale<outW*.988;
  const bottomGap=ty+H*scale<outH*.988;
- return {headRatio,autoHead:auto,scale,tx,ty,leftGap,rightGap,bottomGap,fillNeed,sourceLimited:g.crownCut||fillNeed>P.hmax+.005,sourceHead,sourceTop,preserved:preserve&&!manualHead&&!manualTop&&!manualSide&&opt.frameMode!=='fill'};
+ return {headRatio,autoHead:auto,scale,tx,ty,leftGap,rightGap,bottomGap,fillNeed,sourceLimited:g.crownCut||fillNeed>P.hmax+.005,sourceHead,sourceTop,autoTight:opt.frameMode==='smart'&&fillMode,preserved:preserve&&!manualHead&&!manualTop&&!manualSide&&!fillMode};
 }
 
 export function render(A,opt){
@@ -573,7 +575,9 @@ export function checks(A,R,opt){
  if(g.crownCut)add('fail','Hair is cut off in the original','White headroom has been added for preview, but missing hair cannot be recovered. Use a wider original or retake.');
  else if(m.headTopOut<0)add('fail','Hair cut by the selected crop','Reduce head size or move the head down.');
  if(!g.crownFromMatte)add('warn','Crown position estimated','Review the hair boundary and guides manually.');
- if(m.leftGap||m.rightGap||m.bottomGap)add('fail',m.sourceLimited?'Original photo is too tightly cropped':'Crop has uncovered clothing edges',m.sourceLimited?'The source does not contain enough shoulder / chest pixels for the reference proportions. Fill source edges makes a tighter draft; a wider original is needed.':'Try Fill source edges or adjust head size and headroom. No clothing has been invented.');
+ if(m.autoTight)add('warn','Tighter crop used automatically','The original is too tight for the accepted-sample framing. A closer crop avoids white strips beside or below cut clothing.');
+ if(m.sourceLimited&&!m.leftGap&&!m.rightGap&&!m.bottomGap&&!g.crownCut)add('fail','Source too tightly framed for the reference','Use the uncropped camera image to show more of the shoulders and upper chest.');
+ if(m.leftGap||m.rightGap||m.bottomGap)add('fail',m.sourceLimited?'Original photo is too tightly cropped':'Crop has uncovered clothing edges',m.sourceLimited?'The source does not contain enough shoulder / chest pixels for the reference proportions. A wider original is needed; Smart fit can show the closest genuine framing.':'Try Fill source edges or adjust head size and headroom. No clothing has been invented.');
  else if(m.shoulderL<.25||m.shoulderR<.25)add('warn','Review shoulder visibility','Check that both shoulders and enough upper chest remain visible.');
  else add('pass','Shoulders and chest in frame','No synthetic extensions.');
  if(A.faceCount>1)add('fail','Multiple faces detected','Use an image of only the applicant.');
@@ -628,3 +632,34 @@ export async function encode(canvas,minKB,maxKB){
  return {blob,q,kb,note,valid};
 }
 export const __mem=()=>human?human.tf.memory():null;
+
+// Optional, explicitly labelled, local AI detail preview. Never reconstruct missing
+// hair, shoulders or change the geometry. Re-encode through the same JPEG pipeline.
+let srLoading;
+export async function enhanceDraft(canvas,onProgress=()=>{},isCancelled=()=>false){
+ if(!human)throw Error('Wait for the local models to be ready.');
+ if(backendInUse==='cpu')throw Error('AI preview needs the browser graphics or fast CPU engine. Normal editing is still available.');
+ if(!window.__W?.['sr.bin']||!window.__SR_MANIFEST){
+   if(!srLoading)srLoading=loadScript('models/sr.bin.js').catch(e=>{srLoading=null;throw e;});
+   await srLoading;
+ }
+ const inputScale=Math.min(1,512/Math.max(canvas.width,canvas.height));
+ const small=mk(canvas.width*inputScale,canvas.height*inputScale);
+ const sx=ctx2(small);sx.imageSmoothingQuality='high';sx.drawImage(canvas,0,0,small.width,small.height);
+ const up=await upscale4x(human.tf,small,onProgress,isCancelled);
+ if(isCancelled())throw Error('Cancelled');
+ const original=mk(canvas.width,canvas.height),ox=ctx2(original);
+ ox.drawImage(canvas,0,0);
+ const model=mk(canvas.width,canvas.height),mx=ctx2(model);
+ mx.imageSmoothingQuality='high';mx.drawImage(up,0,0,model.width,model.height);
+ const a=ox.getImageData(0,0,original.width,original.height);
+ const b=mx.getImageData(0,0,model.width,model.height).data;
+ // Blend only up to 9 channel levels of AI detail. White backdrop stays white.
+ // All original geometry, colors and details remain the basis of the result.
+ for(let j=0;j<a.data.length;j+=4){
+   if(Math.min(a.data[j],a.data[j+1],a.data[j+2])>=247)continue;
+   for(let c=0;c<3;c++)a.data[j+c]=clamp(a.data[j+c]+clamp((b[j+c]-a.data[j+c])*.45,-9,9),0,255);
+ }
+ ox.putImageData(a,0,0);
+ return original;
+}

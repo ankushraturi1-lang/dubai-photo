@@ -33,10 +33,10 @@ export function initSR(tf) {
 }
 
 // upscale a canvas 4x in overlapping tiles; returns a new canvas
-export async function upscale4x(tf, canvas, onProgress = () => {}) {
+export async function upscale4x(tf, canvas, onProgress = () => {}, isCancelled = () => false) {
   const { forward } = initSR(tf);
   const W = canvas.width, H = canvas.height;
-  const tile = tf.getBackend() === 'webgl' ? 160 : 96, pad = 10;
+  const tile = tf.getBackend() === 'webgl' ? 128 : 80, pad = 32;
   const out = document.createElement('canvas'); out.width = W * 4; out.height = H * 4;
   const oc = out.getContext('2d');
   const src = tf.tidy(() => tf.div(tf.cast(tf.browser.fromPixels(canvas), 'float32'), 255));
@@ -45,6 +45,7 @@ export async function upscale4x(tf, canvas, onProgress = () => {}) {
   let done = 0;
   try {
     for (const [x, y] of tiles) {
+      if (isCancelled()) throw Error("Cancelled");
       const x0 = Math.max(0, x - pad), y0 = Math.max(0, y - pad);
       const x1 = Math.min(W, x + tile + pad), y1 = Math.min(H, y + tile + pad);
       const res = tf.tidy(() => {

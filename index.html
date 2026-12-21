@@ -4,9 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Leverage Visas | Dubai Photo Studio</title>
-<meta name="claude:search" content="A browser tool that turns an ordinary front-facing photo into a Dubai / UAE visa photo: plain white background, ICAO head size and position, straightened, and a JPEG sized for the portal. Drop one or many photos, review the automatic checks, adjust, and save. Similar to a passport photo maker or ID photo editor. Photos are processed on the device and never uploaded.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0b0d0c);--ink:light-dark(#0b0b10,#eef2ef);--mute:light-dark(#5b6068,#9aa39e);--line:light-dark(#e3e6e4,#25302a);--card:light-dark(#f5f7f6,#131a16);--green:#00a862;--mist:light-dark(#eafaf2,#07130d);--warn:light-dark(#a86400,#ffb547);--fail:light-dark(#c62828,#ff6b6b);--blue:#1c3ac4}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -34,7 +31,7 @@ button{cursor:pointer}
 <header class="top"><div class="wrap">
   <div><div class="brand">LEVERAGE VISAS</div><h1>Dubai Photo Studio</h1>
   <p>Edit applicants’ photos using your accepted-sample profile. Review framing, quality and technical checks before submission.</p></div>
-  <span class="priv">Local processing · private photos · version <span id="ver">2026-12-21.4</span></span>
+  <span class="priv">Free local processing · no account · version <span id="ver">2026-12-21.5</span></span>
 </div></header>
 
 <style>
@@ -149,19 +146,14 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 
 </style>
   <aside class="side">
-    <section class="box ctl studio" aria-label="Studio style assistant">
-      <h3>Studio style assistant</h3>
-      <p class="hint">Apply the accepted sample’s composition and lighting through an external AI image editor. The website itself does not generate new portrait pixels.</p>
-      <div class="studio-target" id="studioTarget"></div>
-      <details><summary>Accepted-photo instructions</summary><textarea id="studioPrompt" readonly rows="10" aria-label="Studio instructions"></textarea></details>
-      <button class="btn pri" id="copyStudio">Copy studio edit instructions</button>
-      <div class="studio-actions">
-        <a class="btn" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Open ChatGPT</a>
-        <a class="btn" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer">Open Gemini</a>
-      </div>
-      <p class="hint">Only share applicant photos with external services when authorized. Never copy the reference person's identity. Compare AI edits with the original; reconstructed images may not be acceptable for a visa.</p>
-      <button class="btn go" id="importStudio">Import edited AI draft</button><input id="studioEditFile" type="file" accept="image/*" hidden>
-      <p class="hint" role="status" aria-live="polite" id="studioStatus">Import the finished draft for local formatting and inspection. It stays excluded from automatic batch downloads.</p>
+    <section class="box ctl studio" aria-label="Free local studio">
+      <h3>On-device studio</h3>
+      <p class="hint">Every upload is automatically aligned, cleaned and enhanced using models running in this browser. No account, API key or usage fees.</p>
+      <div class="studio-target">Accepted sample: 1165 × 1350 px · about 64% head height · 5–6% headroom</div>
+      <button class="btn pri" id="localAI" disabled>Try local AI detail preview</button>
+      <button class="btn" id="cancelAI" hidden>Cancel AI preview</button>
+      <button class="btn" id="undoAI" disabled>Restore ordinary edit</button>
+      <p class="hint" role="status" aria-live="polite" id="studioStatus">Optional AI sharpening runs entirely on your device and may take a few minutes. The resulting draft requires manual review; it cannot recreate missing hair or shoulders.</p>
     </section>
     <div class="box" id="checkBox">
       <div class="verdict" id="verdict">Checks</div>
@@ -184,8 +176,8 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
     </div>
     <div class="box ctl">
       <h3>Adjust</h3>
-      <label>Framing mode <select id="framingMode"><option value="reference">Accepted-sample framing</option><option value="fill">Fill source edges (tighter crop)</option></select></label>
-      <p class="hint" id="sourceInfo">Reference framing matches your sample proportions.</p>
+      <label>Framing mode <select id="framingMode"><option value="smart">Smart fit (automatic)</option><option value="reference">Accepted-sample framing</option><option value="fill">Fill source edges (tighter crop)</option></select></label>
+      <p class="hint" id="sourceInfo">Smart fit uses accepted framing when the complete portrait is available.</p>
       <label>Head height (top of hair to chin) <output id="headO">64%</output><input type="range" id="head" min="42" max="85" value="64"></label>
       <p class="hint" id="headHint">Set automatically; drag to fine-tune.</p>
       <label>Headroom (space above hair) <output id="shiftO">6%</output><input type="range" id="shift" min="2" max="18" value="6"></label>
@@ -229,7 +221,7 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
   </div>
   <div>
     <h2>What the editor does</h2>
-    <p>Browser-based face detection, background matting, eye-level correction, crop, exposure, colour and sharpness adjustments, with cleaned JPEG export. Photos are processed locally and are not uploaded.</p>
+    <p>Browser-based face detection, background matting, eye-level correction, crop, exposure, colour and sharpness adjustments, with cleaned JPEG export. Photos are processed locally and are not uploaded. All models are hosted with this editor; there is no external AI account.</p>
   </div>
   <div>
     <h2>When to retake</h2>
@@ -249,7 +241,7 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 @media(max-width:720px){.work{grid-template-columns:minmax(0,1fr)}}
 </style>
 <script src="jszip.min.js"></script>
-<script>window.__VER="2026-12-21.4"</script>
-<script type="module" src="app.js?v=2026-12-21.4"></script>
+<script>window.__VER="2026-12-21.5"</script>
+<script type="module" src="app.js?v=2026-12-21.5"></script>
 </body>
 </html>

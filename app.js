@@ -1,10 +1,10 @@
-import * as E from './engine.js?v=2026-12-21.4';
-import {STUDIO_PROFILE,STUDIO_PROMPT} from './studio-profile.js?v=2026-12-21.4';
+import * as E from './engine.js?v=2026-12-21.5';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
-let cur = null, view = 'after', ready = false, dl = null, queueRunning = false, modelError = null;
-const DEF_ADJ = () => ({ head: null, headroom: null, frameMode:'reference', side: 0, bright: 0, contrast: 0, warmth: 0, auto: true, enh: true, estr: 35, keepBg: false }); // null uses automatic reference framing
+let localJob=null;
+let cur = null, view = 'after', ready = false, queueRunning = false, modelError = null;
+const DEF_ADJ = () => ({ head: null, headroom: null, frameMode:'smart', side: 0, bright: 0, contrast: 0, warmth: 0, auto: true, enh: true, estr: 35, keepBg: false }); // null uses automatic reference framing
 const settings = { preset: 'accepted', minKB: E.PRESETS.accepted.minKB, maxKB: E.PRESETS.accepted.maxKB };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v6') || '{}')); } catch {}
 const save = () => { try { localStorage.setItem('vpm-settings-v6', JSON.stringify(settings)); } catch {} };
@@ -20,21 +20,13 @@ $('preset').onchange = () => {
 };
 for (const k of ['minKB', 'maxKB']) $(k).onchange = () => { const next=Math.max(0,+$(k).value||0); if((k==='minKB'&&next>settings.maxKB)||(k==='maxKB'&&(next<settings.minKB||next<1))){$(k).value=settings[k]; alert('Minimum must be less than or equal to maximum.');return;} settings[k] = next; save(); rerenderAll(); };
 
-// ---------- saving: claude.ai download capability, or a normal browser download when the file is opened directly ----------
-let standalone = false;
-try { standalone = window.top === window; } catch { standalone = false; }
+// Direct browser download; no external service or login.
 const saveFile = async (filename, blob) => {
-  if (dl) return dl.save({ filename, data: blob });
   const u = URL.createObjectURL(blob); const link = document.createElement('a');
   link.href = u; link.download = filename; document.body.appendChild(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(u), 4000);
 };
-const canSave = () => !!dl || standalone;
-(async () => {
-  if (!standalone) { try { dl = await window.claude?.use?.('downloads'); } catch { dl = null; } }
-  if (!canSave()) { $('quickDL').hidden=true; $('dlBtn').hidden = true; $('zipBtn').hidden = true; $('dlHint').textContent = 'Right-click the photo and choose “Save image as…”. The saved file is the exact JPEG shown.'; }
-  updateButtons();
-})();
+const canSave = () => true;
 
 // ---------- model load ----------
 E.init(p => { $('loadBar').style.width = Math.round(p * 100) + '%'; })
@@ -52,18 +44,18 @@ document.addEventListener('drop', e => { e.preventDefault(); if (e.target.closes
 document.addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) addFiles(f); });
 
 let nid = 1;
-function addFiles(files,{studioDraft=false}={}) {
+function addFiles(files) {
   const imgs = [...files].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif)$/i.test(f.name));
   for (const f of imgs) {
-    const it = { id: nid++, name: f.name || 'photo.jpg', file: f, thumb: URL.createObjectURL(f), status: modelError?'fail':'busy', error:modelError?'Models failed to load. Reload the page and try again.':null, studioDraft, adj: studioDraft?{...DEF_ADJ(),auto:false,enh:false,keepBg:true}:DEF_ADJ() };
+    const it = { id: nid++, name: f.name || 'photo.jpg', file: f, thumb: URL.createObjectURL(f), status: modelError?'fail':'busy', error:modelError?'Models failed to load. Reload the page and try again.':null, studioDraft:false, adj: DEF_ADJ() };
     items.push(it);
-    if (!cur||studioDraft) cur = it;
+    if (!cur) cur = it;
   }
   drawList(); show(); pump();
 }
 
 async function pump() {
-  if (queueRunning || !ready) return; queueRunning = true;
+  if (queueRunning || localJob || !ready) return; queueRunning = true;
   try {
     for (;;) {
       const it = items.find(i => !i.A && !i.error); if (!it) break;
@@ -76,15 +68,15 @@ async function pump() {
       } catch (e) { it.error = 'Could not process this photo: ' + (e.message || e); it.status = 'fail'; console.error(e); }
       drawList(); if (it === cur) show();
     }
-  } finally { queueRunning = false; $('busy').classList.remove('on'); }
+  } finally { queueRunning = false; $('busy').classList.remove('on'); updateButtons(); }
 }
 
 const optFor = it => ({ preset: E.PRESETS[settings.preset], headPct: it.adj.head == null ? null : it.adj.head / 100, headroom: it.adj.headroom == null ? null : it.adj.headroom/100, frameMode:it.adj.frameMode, brightness: it.adj.bright, autoColor: it.adj.auto, enhance: it.adj.enh !== false, enhanceStrength: it.adj.estr ?? 35, shiftX: it.adj.side / 100, contrast: it.adj.contrast, warmth: it.adj.warmth, whiteBg: !it.adj.keepBg });
 function compose(it) {
+  it.studioDraft=false;
   const opt = optFor(it);
   it.R = E.render(it.A, opt);
   it.C = E.checks(it.A, it.R, opt);
-  if(it.studioDraft)it.C.unshift({level:'warn',title:'Externally edited AI draft',detail:'Compare the actual face and hair, check the original and applicable visa photo rules. No automated acceptance claim.'});
   it.status = it.C.some(c => c.level === 'fail') ? 'fail' : it.C.some(c => c.level === 'warn') ? 'warn' : 'pass';
 }
 async function encodeItem(it) {
@@ -133,6 +125,9 @@ function updateButtons() {
   $('zipBtn').textContent = `Download eligible batch (.zip)${done ? ' · ' + done : ''}`;
   $('clearBtn').disabled = !items.length;
   $('dlBtn').disabled = !cur?.enc || !!cur?.dirty; $('quickDL').disabled=$('dlBtn').disabled;
+  $('localAI').disabled=!!localJob||queueRunning||!cur?.enc||!!cur.dirty||!!cur.studioDraft;
+  $('undoAI').disabled=!cur?.studioDraft;
+  $('cancelAI').hidden=!localJob;
   $('dlBtn').textContent=cur?.studioDraft?'Download draft JPG':'Download JPG';$('quickDL').textContent=$('dlBtn').textContent;
 }
 
@@ -166,7 +161,7 @@ function show() {
   drawChecks(cur); syncControls(); updateButtons();
   const need = cur && (cur.error || cur.status === 'fail');
   $('reviewBox').classList.toggle('rec', !!need);
-  $('reviewWhy').textContent = need ? (cur?.R?.meta.sourceLimited ? 'This original is cropped too tightly for a natural reference-style result. The draft keeps real pixels only. Ask for the uncropped camera photo, or select Fill source edges to inspect a tighter version.' : 'Review the red checks. Try Fill source edges or adjust the crop. If necessary, request a wider original.') : 'Inspect the photo at full size: hair and ear edges, eyes, expression, glare and both shoulders.';
+  $('reviewWhy').textContent = need ? (cur?.R?.meta.sourceLimited ? 'This original is cropped too tightly for a natural reference-style result. Smart fit uses the closest real-pixel crop. Ask for the uncropped camera photo if hair or clothing is missing.' : 'Review the red checks. Try Fill source edges or adjust the crop. If necessary, request a wider original.') : 'Inspect the photo at full size: hair and ear edges, eyes, expression, glare and both shoulders.';
 }
 
 function drawChecks(it) {
@@ -192,7 +187,7 @@ function syncControls() {
   const top=a.headroom!=null?a.headroom:cur?.R?Math.round(cur.R.meta.headTopOut/P.h*100):Math.round(P.top*100);
   $('shift').value=top;$('shiftO').textContent=top+'%'+(a.headroom==null?' · auto':'');
   $('framingMode').value=a.frameMode;
-  $('sourceInfo').textContent=cur?.A?`Source: ${cur.A.W} × ${cur.A.H} px · actual headroom ${Math.round(cur.A.geo.crown/cur.A.H*100)}% · result ${Math.round((cur.R?.meta.headRatio||0)*100)}% head height`:'Reference framing matches your sample proportions.';
+  $('sourceInfo').textContent=cur?.A?`Source: ${cur.A.W} × ${cur.A.H} px · actual headroom ${Math.round(cur.A.geo.crown/cur.A.H*100)}% · result ${Math.round((cur.R?.meta.headRatio||0)*100)}% head height`:'Smart fit uses the accepted composition when possible and avoids exposed clothing edges otherwise.';
   $('bright').value = a.bright; $('brightO').textContent = a.bright > 0 ? '+' + a.bright : a.bright;
   $('sideShift').value=a.side; $('sideO').textContent=a.side; $('contrast').value=a.contrast; $('contrastO').textContent=a.contrast; $('warmth').value=a.warmth; $('warmthO').textContent=a.warmth; $('keepBg').checked=a.keepBg;
   $('auto').checked = a.auto;
@@ -207,7 +202,7 @@ $('auto').onchange = () => { if (!cur) return; cur.adj.auto = $('auto').checked;
 $('enh').onchange = () => { if (!cur) return; cur.adj.enh = $('enh').checked; syncControls(); rerenderCur(); };
 $('estr').addEventListener('input', () => { $('estrO').textContent = $('estr').value; });
 $('estr').addEventListener('change', () => { if (!cur) return; cur.adj.estr = +$('estr').value; syncControls(); rerenderCur(); }); // heavier: apply on release
-$('resetBtn').onclick = () => { if (!cur) return; cur.adj = cur.studioDraft?{...DEF_ADJ(),auto:false,enh:false,keepBg:true}:DEF_ADJ(); syncControls(); rerenderCur(); };
+$('resetBtn').onclick = () => { if (!cur) return; cur.adj = DEF_ADJ(); syncControls(); rerenderCur(); };
 
 
 // ---------- local mask repair (original pixels only) ----------
@@ -243,7 +238,7 @@ $('resetMask').onclick=()=>{if(!cur?.A?._originalAlpha)return;cur.A.alpha.set(cu
 const outName = it => (it.name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').trim() || 'photo') + (it.studioDraft?'_studio_DRAFT.jpg':'_dubai.jpg');
 $('dlBtn').onclick = async () => {
   if (!canSave() || !cur?.enc || cur.dirty) return;
-  if (cur.studioDraft&&!confirm('This externally edited portrait is for review only. Verify the original identity and whether the intended visa authority permits it. Download the draft?'))return;
+  if (cur.studioDraft&&!confirm('This locally AI-enhanced portrait is for review only. Verify the original identity and whether the intended visa authority permits it. Download the draft?'))return;
   if (!cur.studioDraft&&(cur.status==='fail'||!cur.enc.valid) && !confirm('This photo has a retake or file-size warning. Download a draft for review only?')) return;
   try { await saveFile(outName(cur), cur.enc.blob); }
   catch (e) { if (e?.code !== 'declined') $('dlHint').textContent = 'Could not save (' + (e?.code || e) + '). Right-click the photo and choose “Save image as…”.'; }
@@ -261,18 +256,31 @@ $('zipBtn').onclick = async () => {
   try { await saveFile('dubai_visa_photos.zip', blob); } catch (e) { /* declined */ }
 };
 
-// Accepted-sample studio recipe and explicit review-only handoff.
-$('studioPrompt').value=STUDIO_PROMPT;
-$('studioTarget').textContent=`${STUDIO_PROFILE.width} × ${STUDIO_PROFILE.height} · crown ${Math.round(STUDIO_PROFILE.headTop*100)}% · eye line ${Math.round(STUDIO_PROFILE.eyes*100)}% · chin ${Math.round(STUDIO_PROFILE.chin*100)}%`;
-$('copyStudio').onclick=async()=>{
-  try{await navigator.clipboard.writeText(STUDIO_PROMPT);$('studioStatus').textContent='Instructions copied. Attach the original photo in your chosen AI editor, then paste the instructions.';}
-  catch{$('studioPrompt').focus();$('studioPrompt').select();$('studioStatus').textContent='Copy the selected instructions with Ctrl+C.';}
+// Run the bundled SR network on the current result, not on an external service.
+$('localAI').onclick=async()=>{
+ const it=cur;
+ if(localJob||queueRunning||!it?.R||it.dirty)return;
+ const job={it,rev:it.revision,cancel:false};localJob=job;updateButtons();
+ const status=$('studioStatus'),cancelled=()=>job.cancel||!items.includes(it)||it.revision!==job.rev;
+ status.textContent='Loading local detail model…';
+ try{
+   const result=await E.enhanceDraft(it.R.canvas,p=>{
+     status.textContent='Local AI preview: '+Math.round(p*100)+'% · keep this tab open';
+   },cancelled);
+   if(cancelled())return;
+   const enc=await E.encode(result,settings.minKB,settings.maxKB);
+   if(cancelled())return;
+   if(it.url)URL.revokeObjectURL(it.url);
+   it.R={...it.R,canvas:result};it.enc=enc;it.url=URL.createObjectURL(enc.blob);
+   it.studioDraft=true;it.status=it.status==='fail'?'fail':'warn';
+   it.C.unshift({level:'warn',title:'Local AI detail preview',detail:'AI sharpening estimates texture. Inspect against the original. Excluded from automatic visa batch export.'});
+   status.textContent='AI preview ready. Compare with Original, or restore the ordinary edit.';
+   drawList();if(cur===it)show();
+ }catch(e){status.textContent=cancelled()?'AI preview cancelled.':'AI preview unavailable: '+e.message+' Normal editing still works.';}
+ finally{localJob=null;updateButtons();pump();}
 };
-$('importStudio').onclick=()=>$('studioEditFile').click();
-$('studioEditFile').onchange=e=>{
-  addFiles(e.target.files,{studioDraft:true});e.target.value='';
-  $('studioStatus').textContent='Imported for local comparison and JPG formatting. Excluded from automatic batch exports.';
-};
+$('cancelAI').onclick=()=>{if(localJob){localJob.cancel=true;$('studioStatus').textContent='Cancelling after current tile…';}};
+$('undoAI').onclick=()=>{if(cur?.studioDraft){$('studioStatus').textContent='Restored the ordinary edit.';rerenderCur();}};
 drawList(); show();
 
 // self-update: if a newer version is live, reload once to fetch it (bypasses stale browser caches)
