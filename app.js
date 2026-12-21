@@ -1,9 +1,9 @@
-import * as E from './engine.js?v=2026-12-21.2';
+import * as E from './engine.js?v=2026-12-21.3';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
 let cur = null, view = 'after', ready = false, dl = null, queueRunning = false, modelError = null;
-const DEF_ADJ = () => ({ head: null, shift: 0, side: 0, bright: 0, contrast: 0, warmth: 0, auto: true, enh: true, estr: 35, keepBg: false }); // head null = automatic (guide 70–80%)
+const DEF_ADJ = () => ({ head: null, headroom: null, frameMode:'reference', side: 0, bright: 0, contrast: 0, warmth: 0, auto: true, enh: true, estr: 35, keepBg: false }); // null uses automatic reference framing
 const settings = { preset: 'accepted', minKB: E.PRESETS.accepted.minKB, maxKB: E.PRESETS.accepted.maxKB };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('vpm-settings-v6') || '{}')); } catch {}
 const save = () => { try { localStorage.setItem('vpm-settings-v6', JSON.stringify(settings)); } catch {} };
@@ -78,7 +78,7 @@ async function pump() {
   } finally { queueRunning = false; $('busy').classList.remove('on'); }
 }
 
-const optFor = it => ({ preset: E.PRESETS[settings.preset], headPct: it.adj.head == null ? null : it.adj.head / 100, shiftY: it.adj.shift / 100, brightness: it.adj.bright, autoColor: it.adj.auto, enhance: it.adj.enh !== false, enhanceStrength: it.adj.estr ?? 35, shiftX: it.adj.side / 100, contrast: it.adj.contrast, warmth: it.adj.warmth, whiteBg: !it.adj.keepBg });
+const optFor = it => ({ preset: E.PRESETS[settings.preset], headPct: it.adj.head == null ? null : it.adj.head / 100, headroom: it.adj.headroom == null ? null : it.adj.headroom/100, frameMode:it.adj.frameMode, brightness: it.adj.bright, autoColor: it.adj.auto, enhance: it.adj.enh !== false, enhanceStrength: it.adj.estr ?? 35, shiftX: it.adj.side / 100, contrast: it.adj.contrast, warmth: it.adj.warmth, whiteBg: !it.adj.keepBg });
 function compose(it) {
   const opt = optFor(it);
   it.R = E.render(it.A, opt);
@@ -156,14 +156,14 @@ function show() {
     if (!live && $('outImg').getAttribute('src') !== cur.url) $('outImg').src = cur.url;
     $('shot').style.setProperty('--ar', `${P.w}/${P.h}`);
     const m = cur.R.meta, g = $('guides').checked;
-    $('guide').innerHTML = g ? `<div style="top:${m.headTopOut / P.h * 100}%"><span>top of head</span></div><div style="top:${m.chinOut / P.h * 100}%"><span>chin</span></div><div class="v"></div>` : '';
+    $('guide').innerHTML = g ? `<div style="top:${m.headTopOut / P.h * 100}%"><span>top of head</span></div><div class="eyeGuide" style="top:${m.eyeOut / P.h * 100}%"><span>eye line</span></div><div style="top:${m.chinOut / P.h * 100}%"><span>chin</span></div><div class="v"></div>` : '';
   }
   $('engineTag').textContent = ' · engine: ' + ({ webgl: 'graphics card', wasm: 'fast CPU', cpu: 'basic CPU' }[E.backendInUse] || E.backendInUse);
   $('meta').textContent = cur.dirty ? `${P.w} × ${P.h} px · updating…` : cur.enc ? `${P.w} × ${P.h} px · ${Math.round(cur.enc.kb)} KB · JPEG · 300 DPI` : cur.error ? '' : 'Processing…';
   drawChecks(cur); syncControls(); updateButtons();
   const need = cur && (cur.error || cur.status === 'fail');
   $('reviewBox').classList.toggle('rec', !!need);
-  $('reviewWhy').textContent = need ? 'Review the red checks. If you cannot fix framing with the sliders, request a fresh source photo; missing features will not be reconstructed.' : 'Inspect the photo at full size: hair and ear edges, eyes, expression, glare and both shoulders.';
+  $('reviewWhy').textContent = need ? (cur?.R?.meta.sourceLimited ? 'This original is cropped too tightly for a natural reference-style result. The draft keeps real pixels only. Ask for the uncropped camera photo, or select Fill source edges to inspect a tighter version.' : 'Review the red checks. Try Fill source edges or adjust the crop. If necessary, request a wider original.') : 'Inspect the photo at full size: hair and ear edges, eyes, expression, glare and both shoulders.';
 }
 
 function drawChecks(it) {
@@ -185,16 +185,20 @@ function syncControls() {
   const hr = a.head != null ? a.head : cur?.R ? Math.round(cur.R.meta.headRatio * 100) : Math.round(E.PRESETS[settings.preset].head*100);
   const P = E.PRESETS[settings.preset];
   $('head').value = hr; $('headO').textContent = `${hr}%${P.mmH ? ' · ' + (hr / 100 * P.mmH).toFixed(1) + ' mm' : ''}${a.head == null ? ' · auto' : ''}${hr < P.hmin * 100 || hr > P.hmax * 100 ? ` · outside ${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}%` : ''}`;
-  $('headHint').textContent = `Reference target: ${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}% of the photo. Set automatically; drag to fine-tune.`;
-  $('shift').value = a.shift; $('shiftO').textContent = a.shift > 0 ? '+' + a.shift : a.shift;
+  $('headHint').textContent = `Reference target: ${Math.round(P.hmin * 100)}–${Math.round(P.hmax * 100)}% of the photo. Default: ${Math.round(P.head*100)}%; drag to fine-tune.`;
+  const top=a.headroom!=null?a.headroom:cur?.R?Math.round(cur.R.meta.headTopOut/P.h*100):Math.round(P.top*100);
+  $('shift').value=top;$('shiftO').textContent=top+'%'+(a.headroom==null?' · auto':'');
+  $('framingMode').value=a.frameMode;
+  $('sourceInfo').textContent=cur?.A?`Source: ${cur.A.W} × ${cur.A.H} px · actual headroom ${Math.round(cur.A.geo.crown/cur.A.H*100)}% · result ${Math.round((cur.R?.meta.headRatio||0)*100)}% head height`:'Reference framing matches your sample proportions.';
   $('bright').value = a.bright; $('brightO').textContent = a.bright > 0 ? '+' + a.bright : a.bright;
   $('sideShift').value=a.side; $('sideO').textContent=a.side; $('contrast').value=a.contrast; $('contrastO').textContent=a.contrast; $('warmth').value=a.warmth; $('warmthO').textContent=a.warmth; $('keepBg').checked=a.keepBg;
   $('auto').checked = a.auto;
   $('enh').checked = a.enh !== false; $('estr').value = a.estr ?? 35; $('estrO').textContent = a.enh === false ? 'off' : (a.estr ?? 35); $('estr').disabled = a.enh === false;
 }
-for (const [id, key] of [['head', 'head'], ['shift', 'shift'], ['sideShift', 'side'], ['bright', 'bright'], ['contrast','contrast'], ['warmth','warmth']]) {
+for (const [id, key] of [['head', 'head'], ['shift', 'headroom'], ['sideShift', 'side'], ['bright', 'bright'], ['contrast','contrast'], ['warmth','warmth']]) {
   $(id).addEventListener('input', () => { if (!cur) return; cur.adj[key] = +$(id).value; syncControls(); rerenderCur(); });
 }
+$('framingMode').onchange=()=>{if(!cur?.A)return;cur.adj.frameMode=$('framingMode').value;cur.adj.head=null;cur.adj.headroom=null;cur.adj.side=0;rerenderCur();};
 $('keepBg').onchange=()=>{if(!cur)return;cur.adj.keepBg=$('keepBg').checked;rerenderCur();};
 $('auto').onchange = () => { if (!cur) return; cur.adj.auto = $('auto').checked; rerenderCur(); };
 $('enh').onchange = () => { if (!cur) return; cur.adj.enh = $('enh').checked; syncControls(); rerenderCur(); };

@@ -7,8 +7,8 @@ const MODEL_FILES = ['blazeface', 'facemesh', 'iris', 'emotion', 'rvm'];
 
 // head = top of hair to chin as a share of photo height; hmin/hmax = allowed range for that format
 export const PRESETS = {
-  accepted: { label: 'Leverage Visas • 1165 × 1350 px', w:1165,h:1350,minKB:500,maxKB:1000,head:0.67,hmin:0.61,hmax:0.75,top:0.065,mmH:0 },
-  reference: { label:'Accepted archive • 1159 × 1358 px',w:1159,h:1358,minKB:500,maxKB:1000,head:0.67,hmin:0.61,hmax:0.75,top:0.065,mmH:0 },
+  accepted: { label: 'Leverage Visas • 1165 × 1350 px', w:1165,h:1350,minKB:500,maxKB:1000,head:0.64,hmin:0.61,hmax:0.75,top:0.055,mmH:0 },
+  reference: { label:'Accepted archive • 1159 × 1358 px',w:1159,h:1358,minKB:500,maxKB:1000,head:0.65,hmin:0.61,hmax:0.75,top:0.055,mmH:0 },
   narrow: { label:'Accepted archive • 968 × 1300 px',w:968,h:1300,minKB:500,maxKB:1000,head:0.66,hmin:0.60,hmax:0.75,top:0.06,mmH:0 },
   passport: { label:'35 × 45 aspect ratio • 1050 × 1350 px',w:1050,h:1350,minKB:500,maxKB:1000,head:0.67,hmin:0.60,hmax:0.76,top:0.065,mmH:45 },
   dubai: { label:'Custom alternate • 1016 × 1300 px',w:1016,h:1300,minKB:500,maxKB:1000,head:0.66,hmin:0.60,hmax:0.75,top:0.065,mmH:0 },
@@ -280,7 +280,7 @@ export async function analyze(source, opts = {}) {
 
   // straighten: rotate whole photo so the eyes are level (no face editing)
   let c1 = c0;
-  if (Math.abs(roll) > 0.004) {
+  if (Math.abs(roll) > 0.014) {
     const piv = mid(eyeL, eyeR);
     c1 = mk(c0.width, c0.height); const x = ctx2(c1);
     x.imageSmoothingQuality = 'high';
@@ -302,7 +302,7 @@ export async function analyze(source, opts = {}) {
     const F = preSR.full, r2 = mk(F.width, F.height), rx = ctx2(r2);
     rx.imageSmoothingQuality = 'high';
     rx.drawImage(F, 0, 0);
-    if (Math.abs(roll) > 0.004) {
+    if (Math.abs(roll) > 0.014) {
       const piv = mid(eyeL, eyeR); const pv = [piv[0] * segK + preSR.rx0, piv[1] * segK + preSR.ry0];
       rx.translate(pv[0], pv[1]); rx.rotate(-roll); rx.translate(-pv[0], -pv[1]); rx.drawImage(F, 0, 0);
     }
@@ -397,7 +397,8 @@ export async function analyze(source, opts = {}) {
   const mcb = median(cbcr.map(v => v[0])), mcr = median(cbcr.map(v => v[1]));
   const scb = Math.max(3, Math.sqrt(cbcr.reduce((s, v) => s + (v[0] - mcb) ** 2, 0) / cbcr.length));
   const scr = Math.max(3, Math.sqrt(cbcr.reduce((s, v) => s + (v[1] - mcr) ** 2, 0) / cbcr.length));
-  const skinL = median(skin.map(([r, g, b]) => lum(r, g, b)));
+  const skinValues=skin.map(([r,g,b])=>lum(r,g,b)).sort((a,b)=>a-b);
+  const skinL=median(skinValues),skinHi=skinValues[Math.floor(skinValues.length*.9)]||skinL;
   const cheekL = median(samplePatch(px, W, H, m[205], faceW * 0.04).map(p => lum(...p)));
   const cheekR = median(samplePatch(px, W, H, m[425], faceW * 0.04).map(p => lum(...p)));
 
@@ -432,7 +433,7 @@ export async function analyze(source, opts = {}) {
   return {
     ok: true, px, alpha, W, H, mesh: m, faceCount,
     geo: { crown, chin: chin[1], forehead: forehead[1], cx, faceW, faceH, eyeY: (m[33][1] + m[263][1]) / 2, crownFromMatte, crownCut, bottomRoom },
-    color: { avg, clothL, mcb, mcr, scb, scr, skinL, cheekL, cheekR, hair, bgMed },
+    color: { avg, clothL, mcb, mcr, scb, scr, skinL, skinHi, cheekL, cheekR, hair, bgMed },
     pose: { roll: roll * 180 / Math.PI, yaw, pitch, turn, eyeOpen, mouthGap, emo, sharp, srcFaceH: faceH / k0eff, srUsed },
   };
 }
@@ -446,6 +447,50 @@ const sideStarts = (A,side) => {
   for(let y=Math.max(0,Math.round(geo.chin-geo.faceH*.15));y<H;y+=3) if(alpha[y*W+x]>160)n++;
   return n>=5;
 };
+// A normal source can fill the frame at a reference-like scale; a tight source
+// cannot magically acquire new shoulders. Keep the reference scale by default
+// instead of forcing maximum zoom. The user can choose "Fill source edges".
+export function framePhoto(A,opt){
+ const {W,H,geo:g}=A,P=opt.preset,outW=P.w,outH=P.h;
+ const headPx=Math.max(1,g.chin-g.crown),leftCut=sideStarts(A,0),rightCut=sideStarts(A,1);
+ const sourceHead=headPx/H,sourceTop=g.crown/H,sourceCenter=g.cx/W;
+ const preserve=!g.crownCut&&Math.abs(W/H/(outW/outH)-1)<.012&&sourceHead>=P.hmin&&sourceHead<=P.hmax&&sourceTop>=.035&&sourceTop<=.11&&Math.abs(sourceCenter-.5)<=.035;
+ const manualHead=opt.headPct!=null,manualTop=opt.headroom!=null||!!opt.shiftY,manualSide=!!opt.shiftX;
+ const topBase=clamp(opt.headroom??(P.top+(opt.shiftY||0)),.015,.18);
+ const maxTop=manualTop?topBase:.09;
+ // Find the least zoom that covers any cut clothing edges, allowing up to 3%
+ // horizontal recentering and at most 9% headroom when the user hasn't set it.
+ const minBody=(1-maxTop)*headPx/Math.max(1,H-g.crown);
+ const cxBias=manualSide?(opt.shiftX||0):0;
+ const xlo=manualSide?.5+cxBias:.47,xhi=manualSide?.5+cxBias:.53;
+ const minL=leftCut?outW*xlo*headPx/(outH*Math.max(1,g.cx)):0;
+ const minR=rightCut?outW*(1-xhi)*headPx/(outH*Math.max(1,W-g.cx)):0;
+ const minBoth=leftCut&&rightCut?outW*headPx/(outH*W):0;
+ const fillNeed=Math.max(minBody,minL,minR,minBoth);
+ const referenceLimit=Math.min(P.hmax,P.head+.045);
+ let auto=P.head;
+ if(preserve&&opt.frameMode!=='fill')auto=sourceHead;
+ else if(opt.frameMode==='fill')auto=clamp(Math.max(P.head,fillNeed),P.hmin,.82);
+ else if(!g.crownCut&&fillNeed<=referenceLimit)auto=Math.max(P.head,fillNeed);
+ const headRatio=manualHead?clamp(opt.headPct,.42,.85):auto;
+ const scale=headRatio*outH/headPx;
+ let topFrac=clamp(!manualTop&&preserve&&!manualHead&&opt.frameMode!=='fill'?sourceTop:topBase,.015,.95-headRatio);
+ // Only shift when it yields a useful crop without crossing the reference limits.
+ const bottomTop=1-(H-g.crown)*scale/outH;
+ if(!manualTop&&bottomTop<=maxTop&&bottomTop>topFrac)topFrac=bottomTop;
+ let tx=outW*(.5+(opt.shiftX||0))-g.cx*scale;
+ if(!manualSide){
+   const lo=Math.max(outW*.47-g.cx*scale,rightCut?outW-W*scale:-Infinity);
+   const hi=Math.min(outW*.53-g.cx*scale,leftCut?0:Infinity);
+   if(lo<=hi+1e-6)tx=lo>hi?(lo+hi)/2:clamp(tx,lo,hi);
+ }
+ if(preserve&&!manualSide&&!manualHead&&opt.frameMode!=='fill')tx=(outW-W*scale)/2;
+ const ty=topFrac*outH-g.crown*scale;
+ const leftGap=leftCut&&tx>outW*.012,rightGap=rightCut&&tx+W*scale<outW*.988;
+ const bottomGap=ty+H*scale<outH*.988;
+ return {headRatio,autoHead:auto,scale,tx,ty,leftGap,rightGap,bottomGap,fillNeed,sourceLimited:g.crownCut||fillNeed>P.hmax+.005,sourceHead,sourceTop,preserved:preserve&&!manualHead&&!manualTop&&!manualSide&&opt.frameMode!=='fill'};
+}
+
 export function render(A,opt){
  const {W,H,px,alpha,geo,color}=A, P=opt.preset, outW=P.w,outH=P.h;
  const gain=[1,1,1];
@@ -453,22 +498,31 @@ export function render(A,opt){
    const [r,g,b]=color.bgMed, mx=Math.max(r,g,b),mn=Math.min(r,g,b);
    if(mx>75 && (mx-mn)/mx<.22){const avg=(r+g+b)/3;[r,g,b].forEach((v,i)=>gain[i]=clamp(1+(avg/Math.max(v,1)-1)*.65,.90,1.12));}
  }
- // Correct exposure gently; no fixed skin colour, face reshaping, or skin smoothing.
- let autoGamma=1;
+ // Neutral light-wall evidence permits a stronger studio-style exposure
+ // correction, without treating a person's natural skin colour as a target.
+ let autoGamma=1,exposure=1,studio=0;
  if(opt.autoColor){
-   if(color.skinL<95)autoGamma=.84;
-   else if(color.skinL>220)autoGamma=1.10;
+   if(color.bgMed){
+     const wall=lum(...color.bgMed),span=Math.max(...color.bgMed)-Math.min(...color.bgMed);
+     if(wall>=145&&span<35){
+       studio=clamp((240-wall)/72,0,.85);
+       if((color.skinHi||color.skinL)>200)studio*=.4;
+       autoGamma=1-.34*studio;
+       exposure=1+.20*studio;
+     }
+   }
+   if(!studio&&color.skinL>220)autoGamma=1.08;
  }
- const gamma=clamp(autoGamma-(opt.brightness||0)*.013,.60,1.55);
+ const gamma=clamp(autoGamma-(opt.brightness||0)*.013,.53,1.55);
  const contrast=1+(opt.contrast||0)/100;
  const warmth=(opt.warmth||0)/100;
  const strength=opt.enhance===false?0:(opt.enhanceStrength??35)/100;
  const lut=[0,1,2].map(c=>Uint8ClampedArray.from({length:256},(_,v)=>{
    const temp=c===0?1+warmth*.28:c===2?1-warmth*.28:1;
-   const k=255*Math.pow(clamp(v*gain[c]*temp,0,255)/255,gamma);
+   const k=255*Math.pow(clamp(v*gain[c]*temp*exposure,0,255)/255,gamma);
    return clamp((k-128)*contrast+128,0,255);
  }));
- const key=[gain,gamma,contrast,warmth,strength,opt.whiteBg!==false,A.maskRevision||0].join('|');
+ const key=[gain,gamma,exposure,contrast,warmth,strength,opt.whiteBg!==false,A.maskRevision||0].join('|');
  let subj=A._subj;
  if(!subj||A._toneKey!==key){
    subj=A._subj||mk(W,H);
@@ -485,7 +539,7 @@ export function render(A,opt){
        // Conservative sharpening uses captured pixels only, with a capped edge response.
        if(strength&&a>.93&&x>0&&x<W-1&&y>0&&y<H-1){
          const nb=(px[j-4+c]+px[j+4+c]+px[j-W*4+c]+px[j+W*4+c])/4;
-         z=clamp(z+clamp((z-nb)*strength*.65,-10,10),0,255);
+         z=clamp(z+clamp((z-nb)*strength*1.1,-16,16),0,255);
        }
        d[j+c]=clamp(lut[c][Math.round(z)]*g,0,255);
      }
@@ -493,22 +547,8 @@ export function render(A,opt){
    }
    sc.putImageData(id,0,0); A._subj=subj;A._toneKey=key;
  }
- const headPx=Math.max(1,geo.chin-geo.crown), leftCut=sideStarts(A,0), rightCut=sideStarts(A,1);
- // Choose scale using the measured head, remaining chest, and truncated shoulder edges.
- // If a legitimate crop is impossible, display the true gap and flag a retake.
- const minimumBody=(1-P.top)*headPx/Math.max(1,H-geo.crown);
- const minLeft=leftCut?(outW/2)*headPx/(outH*Math.max(1,geo.cx)):0;
- const minRight=rightCut?(outW/2)*headPx/(outH*Math.max(1,W-geo.cx)):0;
- const auto=clamp(Math.max(P.head,minimumBody,minLeft,minRight),P.hmin,P.hmax);
- const headRatio=opt.headPct!=null?clamp(opt.headPct,.42,.85):auto;
- const scale=headRatio*outH/headPx;
- const topFrac=clamp(P.top+(opt.shiftY||0),.015,.95-headRatio);
- let tx=outW*(.5+(opt.shiftX||0))-geo.cx*scale;
- let ty=topFrac*outH-geo.crown*scale;
- if(geo.crownCut&&ty>0)ty=0;
- // No mirroring, cloning, stretching, or reconstruction.
- const leftGap=leftCut&&tx>outW*.012,rightGap=rightCut&&tx+W*scale<outW*.988;
- const bottomGap=ty+H*scale<outH*.988;
+ const F=framePhoto(A,opt),{headRatio,autoHead,scale,tx,ty,leftGap,rightGap,bottomGap}=F;
+ // Only compositing of real source pixels: no cloning or invented clothing.
  const out=opt.target&&opt.target.width===outW&&opt.target.height===outH?opt.target:mk(outW,outH);
  const oc=out.getContext('2d');oc.fillStyle='#fff';oc.fillRect(0,0,outW,outH);oc.imageSmoothingQuality='high';
  oc.drawImage(subj,tx,ty,W*scale,H*scale);
@@ -518,7 +558,7 @@ export function render(A,opt){
  const pd=pc.getImageData(0,0,120,140).data;
  const fill=(x0,x1,y0,y1)=>{let n=0,k=0;for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){let j=(y*120+x)*4;n++;if(Math.min(pd[j],pd[j+1],pd[j+2])<242)k++;}return k/Math.max(1,n);};
  const shoulderL=fill(8,43,112,138),shoulderR=fill(77,112,112,138);
- return {canvas:out,meta:{headRatio,autoHead:auto,scale,tx,ty,leftGap,rightGap,bottomGap,extended:false,hairFilled:false,headTopOut,chinOut,eyeOut:ty+geo.eyeY*scale,centerOut:tx+geo.cx*scale,shoulderL,shoulderR,upscaled:scale>1.6,gamma,gain}};
+ return {canvas:out,meta:{...F,extended:false,hairFilled:false,headTopOut,chinOut,eyeOut:ty+geo.eyeY*scale,centerOut:tx+geo.cx*scale,shoulderL,shoulderR,upscaled:scale>1.6,gamma,gain,exposure,studio}};
 }
 
 // ---------- checks ----------
@@ -530,9 +570,10 @@ export function checks(A,R,opt){
  const top=m.headTopOut/P.h;
  add(top>=.035&&top<=.13?'pass':'warn',`Headroom ${Math.round(top*100)}%`, 'Keep space above all hair or head covering.');
  add(Math.abs(m.centerOut/P.w-.5)<=.035?'pass':'warn','Horizontal alignment','Keep the face close to the centre.');
- if(g.crownCut||m.headTopOut<0)add('fail','Hair / head covering cropped','Retake with clear space above the entire head. The editor will not invent missing hair.');
+ if(g.crownCut)add('fail','Hair is cut off in the original','White headroom has been added for preview, but missing hair cannot be recovered. Use a wider original or retake.');
+ else if(m.headTopOut<0)add('fail','Hair cut by the selected crop','Reduce head size or move the head down.');
  if(!g.crownFromMatte)add('warn','Crown position estimated','Review the hair boundary and guides manually.');
- if(m.leftGap||m.rightGap||m.bottomGap)add('fail','Missing shoulder or chest pixels','Adjust crop if possible. Otherwise retake with more upper body visible. Nothing has been extended or mirrored.');
+ if(m.leftGap||m.rightGap||m.bottomGap)add('fail',m.sourceLimited?'Original photo is too tightly cropped':'Crop has uncovered clothing edges',m.sourceLimited?'The source does not contain enough shoulder / chest pixels for the reference proportions. Fill source edges makes a tighter draft; a wider original is needed.':'Try Fill source edges or adjust head size and headroom. No clothing has been invented.');
  else if(m.shoulderL<.25||m.shoulderR<.25)add('warn','Review shoulder visibility','Check that both shoulders and enough upper chest remain visible.');
  else add('pass','Shoulders and chest in frame','No synthetic extensions.');
  if(A.faceCount>1)add('fail','Multiple faces detected','Use an image of only the applicant.');
@@ -550,6 +591,7 @@ export function checks(A,R,opt){
  else add('pass','Source facial detail looks adequate');
  const ratio=Math.max(c.cheekL,c.cheekR)/Math.max(1,Math.min(c.cheekL,c.cheekR));
  if(ratio>1.5||c.skinL<65||c.skinL>233)add('warn','Review lighting','Deep shadows or clipped highlights may need a retake.');
+ else if(m.studio>.12)add('pass','Studio light correction applied','Review natural skin tones and facial detail.');
  else add('pass','No major exposure imbalance detected');
  if(c.clothL!=null&&c.clothL>215)add('warn','Light clothing','Review the shoulder outline against white.');
  add(opt.whiteBg===false?'warn':'pass',opt.whiteBg===false?'Original background retained':'White background applied','Inspect hair, ears, jewellery and shoulder edges at full size.');

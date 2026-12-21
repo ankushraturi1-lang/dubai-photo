@@ -34,7 +34,7 @@ button{cursor:pointer}
 <header class="top"><div class="wrap">
   <div><div class="brand">LEVERAGE VISAS</div><h1>Dubai Photo Studio</h1>
   <p>Edit applicants’ photos using your accepted-sample profile. Review framing, quality and technical checks before submission.</p></div>
-  <span class="priv">Local processing · private photos · version <span id="ver">2026-12-21.2</span></span>
+  <span class="priv">Local processing · private photos · version <span id="ver">2026-12-21.3</span></span>
 </div></header>
 
 <style>
@@ -82,7 +82,7 @@ button{cursor:pointer}
 .guide{position:absolute;inset:0;pointer-events:none}
 .guide div{position:absolute;left:0;right:0;border-top:1.5px dashed var(--green)}
 .guide span{position:absolute;right:4px;transform:translateY(-120%);font-size:11px;font-weight:600;color:#fff;background:var(--green);padding:1px 6px;border-radius:4px}
-.guide .v{top:0;bottom:0;left:50%;right:auto;border-top:0;border-left:1.5px dashed var(--green)}
+.guide .eyeGuide{border-color:#0891b2}.guide .eyeGuide span{background:#0891b2}.guide .v{top:0;bottom:0;left:50%;right:auto;border-top:0;border-left:1.5px dashed var(--green)}
 .empty{max-width:380px;text-align:center;color:var(--mute)}
 .empty h2{font-size:26px;color:var(--ink);margin-bottom:8px}
 @media(max-width:720px){.frame{min-height:0}}
@@ -162,17 +162,19 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
     </div>
     <div class="box ctl">
       <h3>Adjust</h3>
-      <label>Head height (top of hair to chin) <output id="headO">67%</output><input type="range" id="head" min="45" max="82" value="60"></label>
+      <label>Framing mode <select id="framingMode"><option value="reference">Accepted-sample framing</option><option value="fill">Fill source edges (tighter crop)</option></select></label>
+      <p class="hint" id="sourceInfo">Reference framing matches your sample proportions.</p>
+      <label>Head height (top of hair to chin) <output id="headO">64%</output><input type="range" id="head" min="42" max="85" value="64"></label>
       <p class="hint" id="headHint">Set automatically; drag to fine-tune.</p>
-      <label>Move head up / down <output id="shiftO">0</output><input type="range" id="shift" min="-8" max="8" value="0"></label>
+      <label>Headroom (space above hair) <output id="shiftO">6%</output><input type="range" id="shift" min="2" max="18" value="6"></label>
       <label>Move left / right <output id="sideO">0</output><input type="range" id="sideShift" min="-12" max="12" value="0"></label>
-      <label>Brightness <output id="brightO">0</output><input type="range" id="bright" min="-20" max="20" value="0"></label>
+      <label>Brightness <output id="brightO">0</output><input type="range" id="bright" min="-25" max="30" value="0"></label>
       <label>Contrast <output id="contrastO">0</output><input type="range" id="contrast" min="-25" max="25" value="0"></label>
       <label>Warmth <output id="warmthO">0</output><input type="range" id="warmth" min="-25" max="25" value="0"></label>
       <label class="row" style="display:flex">Detail enhancement <input type="checkbox" id="enh" checked style="width:22px;height:22px"></label>
       <label>Enhance strength <output id="estrO">35</output><input type="range" id="estr" min="0" max="100" step="5" value="35"></label>
-      <p class="hint">Mild sharpening and uneven-light correction. Preserves the original skin texture and features.</p>
-      <label class="row" style="display:flex">Auto colour &amp; exposure <input type="checkbox" id="auto" checked style="width:22px;height:22px"></label>
+      <p class="hint">Detail enhancement and uneven-light correction. Preserves the original skin texture and features.</p>
+      <label class="row" style="display:flex">Auto studio light &amp; colour <input type="checkbox" id="auto" checked style="width:22px;height:22px"></label>
       <button class="btn" id="resetBtn">Auto frame / reset adjustments</button>
     </div>
     <div class="box ctl">
@@ -201,7 +203,7 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 <section class="rules"><div class="wrap">
   <div>
     <h2>Accepted-sample profile</h2>
-    <p>Target a centred face, roughly 61–75% head height and modest headroom, with a white background and both shoulders in view. These ranges are working targets based on the provided examples, not official specifications.</p>
+    <p>Target a centred face, about 64% head height (61–75% reference band) and 5–6% headroom, with a white background and both shoulders in view. These ranges are working targets based on the provided examples, not official specifications.</p>
   </div>
   <div>
     <h2>What the editor does</h2>
@@ -225,7 +227,7 @@ select,input[type=number]{min-height:44px;border:1px solid var(--line);border-ra
 @media(max-width:720px){.work{grid-template-columns:minmax(0,1fr)}}
 </style>
 <script src="jszip.min.js"></script>
-<script>window.__VER="2026-12-21.2"</script>
-<script type="module" src="app.js?v=2026-12-21.2"></script>
+<script>window.__VER="2026-12-21.3"</script>
+<script type="module" src="app.js?v=2026-12-21.3"></script>
 </body>
 </html>
