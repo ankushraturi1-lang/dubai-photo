@@ -1,4 +1,5 @@
-import * as E from './engine.js?v=2026-12-21.3';
+import * as E from './engine.js?v=2026-12-21.4';
+import {STUDIO_PROFILE,STUDIO_PROMPT} from './studio-profile.js?v=2026-12-21.4';
 
 const $ = id => document.getElementById(id);
 const items = []; // {id,name,file,thumb,A,adj,R,C,enc,url,status,error}
@@ -51,12 +52,12 @@ document.addEventListener('drop', e => { e.preventDefault(); if (e.target.closes
 document.addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) addFiles(f); });
 
 let nid = 1;
-function addFiles(files) {
+function addFiles(files,{studioDraft=false}={}) {
   const imgs = [...files].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif)$/i.test(f.name));
   for (const f of imgs) {
-    const it = { id: nid++, name: f.name || 'photo.jpg', file: f, thumb: URL.createObjectURL(f), status: modelError?'fail':'busy', error:modelError?'Models failed to load. Reload the page and try again.':null, adj: DEF_ADJ() };
+    const it = { id: nid++, name: f.name || 'photo.jpg', file: f, thumb: URL.createObjectURL(f), status: modelError?'fail':'busy', error:modelError?'Models failed to load. Reload the page and try again.':null, studioDraft, adj: studioDraft?{...DEF_ADJ(),auto:false,enh:false,keepBg:true}:DEF_ADJ() };
     items.push(it);
-    if (!cur) cur = it;
+    if (!cur||studioDraft) cur = it;
   }
   drawList(); show(); pump();
 }
@@ -83,6 +84,7 @@ function compose(it) {
   const opt = optFor(it);
   it.R = E.render(it.A, opt);
   it.C = E.checks(it.A, it.R, opt);
+  if(it.studioDraft)it.C.unshift({level:'warn',title:'Externally edited AI draft',detail:'Compare the actual face and hair, check the original and applicable visa photo rules. No automated acceptance claim.'});
   it.status = it.C.some(c => c.level === 'fail') ? 'fail' : it.C.some(c => c.level === 'warn') ? 'warn' : 'pass';
 }
 async function encodeItem(it) {
@@ -119,18 +121,19 @@ function rerenderCur() {
 const LABEL = { pass: 'Review', warn: 'Check', fail: 'Retake', busy: 'Working…' };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function drawList() {
-  $('list').innerHTML = items.map(it => `<li><button data-id="${it.id}" aria-current="${it === cur}"><img src="${it.url || it.thumb}" alt=""><span><span class="nm">${esc(it.name)}</span><span class="pill s-${it.status}">${LABEL[it.status]}</span></span></button></li>`).join('');
+  $('list').innerHTML = items.map(it => `<li><button data-id="${it.id}" aria-current="${it === cur}"><img src="${it.url || it.thumb}" alt=""><span><span class="nm">${esc(it.name)}</span><span class="pill s-${it.status}">${it.studioDraft&&it.status!=='busy'?'AI draft · '+LABEL[it.status]:LABEL[it.status]}</span></span></button></li>`).join('');
   updateButtons();
 }
 $('list').onclick = e => { const b = e.target.closest('button[data-id]'); if (!b) return; cur = items.find(i => i.id === +b.dataset.id); if (cur.A && cur.dirty) compose(cur); drawList(); show(); };
 $('clearBtn').onclick = () => { for (const it of items) { URL.revokeObjectURL(it.thumb); if (it.url) URL.revokeObjectURL(it.url); } items.length = 0; cur = null; drawList(); show(); };
 
 function updateButtons() {
-  const done = items.filter(i => i.enc && i.enc.valid && i.status !== 'fail' && !i.dirty).length;
+  const done = items.filter(i => i.enc && i.enc.valid && i.status !== 'fail' && !i.dirty && !i.studioDraft).length;
   $('zipBtn').disabled = !canSave() || done < 1 || !window.JSZip;
   $('zipBtn').textContent = `Download eligible batch (.zip)${done ? ' · ' + done : ''}`;
   $('clearBtn').disabled = !items.length;
   $('dlBtn').disabled = !cur?.enc || !!cur?.dirty; $('quickDL').disabled=$('dlBtn').disabled;
+  $('dlBtn').textContent=cur?.studioDraft?'Download draft JPG':'Download JPG';$('quickDL').textContent=$('dlBtn').textContent;
 }
 
 // ---------- preview ----------
@@ -204,7 +207,7 @@ $('auto').onchange = () => { if (!cur) return; cur.adj.auto = $('auto').checked;
 $('enh').onchange = () => { if (!cur) return; cur.adj.enh = $('enh').checked; syncControls(); rerenderCur(); };
 $('estr').addEventListener('input', () => { $('estrO').textContent = $('estr').value; });
 $('estr').addEventListener('change', () => { if (!cur) return; cur.adj.estr = +$('estr').value; syncControls(); rerenderCur(); }); // heavier: apply on release
-$('resetBtn').onclick = () => { if (!cur) return; cur.adj = DEF_ADJ(); syncControls(); rerenderCur(); };
+$('resetBtn').onclick = () => { if (!cur) return; cur.adj = cur.studioDraft?{...DEF_ADJ(),auto:false,enh:false,keepBg:true}:DEF_ADJ(); syncControls(); rerenderCur(); };
 
 
 // ---------- local mask repair (original pixels only) ----------
@@ -237,10 +240,11 @@ $('shot').addEventListener('pointercancel',()=>stroke=null);
 $('resetMask').onclick=()=>{if(!cur?.A?._originalAlpha)return;cur.A.alpha.set(cur.A._originalAlpha);delete cur.A._originalAlpha;cur.A.maskRevision=(cur.A.maskRevision||0)+1;rerenderCur();};
 
 // ---------- saving ----------
-const outName = it => (it.name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').trim() || 'photo') + '_dubai.jpg';
+const outName = it => (it.name.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').trim() || 'photo') + (it.studioDraft?'_studio_DRAFT.jpg':'_dubai.jpg');
 $('dlBtn').onclick = async () => {
   if (!canSave() || !cur?.enc || cur.dirty) return;
-  if ((cur.status==='fail'||!cur.enc.valid) && !confirm('This photo has a retake or file-size warning. Download a draft for review only?')) return;
+  if (cur.studioDraft&&!confirm('This externally edited portrait is for review only. Verify the original identity and whether the intended visa authority permits it. Download the draft?'))return;
+  if (!cur.studioDraft&&(cur.status==='fail'||!cur.enc.valid) && !confirm('This photo has a retake or file-size warning. Download a draft for review only?')) return;
   try { await saveFile(outName(cur), cur.enc.blob); }
   catch (e) { if (e?.code !== 'declined') $('dlHint').textContent = 'Could not save (' + (e?.code || e) + '). Right-click the photo and choose “Save image as…”.'; }
 };
@@ -249,7 +253,7 @@ $('zipBtn').onclick = async () => {
   if (!canSave() || !window.JSZip) return;
   if(!confirm('Export photos with no retake flags and within the size range? Manually review each before submission.'))return;
   const zip = new JSZip(); const used = new Set();
-  for (const it of items) if (it.enc && it.enc.valid && it.status !== 'fail' && !it.dirty) {
+  for (const it of items) if (it.enc && it.enc.valid && it.status !== 'fail' && !it.dirty && !it.studioDraft) {
     let n = outName(it), k = 2; while (used.has(n)) n = n.replace(/(_\d+)?_dubai\.jpg$/, `_${k++}_dubai.jpg`); used.add(n);
     zip.file(n, it.enc.blob);
   }
@@ -257,6 +261,18 @@ $('zipBtn').onclick = async () => {
   try { await saveFile('dubai_visa_photos.zip', blob); } catch (e) { /* declined */ }
 };
 
+// Accepted-sample studio recipe and explicit review-only handoff.
+$('studioPrompt').value=STUDIO_PROMPT;
+$('studioTarget').textContent=`${STUDIO_PROFILE.width} × ${STUDIO_PROFILE.height} · crown ${Math.round(STUDIO_PROFILE.headTop*100)}% · eye line ${Math.round(STUDIO_PROFILE.eyes*100)}% · chin ${Math.round(STUDIO_PROFILE.chin*100)}%`;
+$('copyStudio').onclick=async()=>{
+  try{await navigator.clipboard.writeText(STUDIO_PROMPT);$('studioStatus').textContent='Instructions copied. Attach the original photo in your chosen AI editor, then paste the instructions.';}
+  catch{$('studioPrompt').focus();$('studioPrompt').select();$('studioStatus').textContent='Copy the selected instructions with Ctrl+C.';}
+};
+$('importStudio').onclick=()=>$('studioEditFile').click();
+$('studioEditFile').onchange=e=>{
+  addFiles(e.target.files,{studioDraft:true});e.target.value='';
+  $('studioStatus').textContent='Imported for local comparison and JPG formatting. Excluded from automatic batch exports.';
+};
 drawList(); show();
 
 // self-update: if a newer version is live, reload once to fetch it (bypasses stale browser caches)
